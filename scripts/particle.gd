@@ -6,12 +6,16 @@ var colision = CollisionShape3D.new()
 var gravConstant = 9.8
 
 func _ready():
-	
+	print(get_collision_layer_value(1))
 	pass # Replace with function body.
 
 
 func _process(delta):
-	#position.y-= gravConstant
+	#if len(get_colliding_bodies())>0:
+	if get_contact_count()>0:
+		print(get_contact_count())
+		print(get_colliding_bodies())
+	
 	
 	pass
 
@@ -29,5 +33,11 @@ static func create(x,y,z, rad, fluidtype, materialPhysics):
 	shape.radius=rad
 	
 	instance.colision.shape = shape
+	
+	instance.continuous_cd=true
+#	instance.max_contacts_reported=2
+#	instance.contact_monitor=true
+#	instance.disable_mode=1
+#	instance.DISABLE_MODE_MAKE_STATIC
 	return instance
 # Called when the node enters the scene tree for the first time.

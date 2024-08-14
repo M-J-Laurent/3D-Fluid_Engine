@@ -1,0 +1,54 @@
+[gd_scene load_steps=10 format=3 uid="uid://7tdm5gdah8tu"]
+
+[ext_resource type="Script" path="res://Node3D.gd" id="1_y4pxd"]
+[ext_resource type="Script" path="res://scenes/Camera3D.gd" id="2_mbx33"]
+[ext_resource type="Script" path="res://scripts/Fluid.gd" id="2_ynemx"]
+[ext_resource type="Script" path="res://scenes/CharacterBody3D.gd" id="3_khock"]
+
+[sub_resource type="BoxMesh" id="BoxMesh_lfnfg"]
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_a4epx"]
+albedo_color = Color(1, 0, 0, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_jlt8d"]
+albedo_color = Color(1, 0, 0, 1)
+
+[sub_resource type="PhysicsMaterial" id="PhysicsMaterial_sa5sq"]
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_pwmi7"]
+size = Vector3(100, 10, 100)
+
+[node name="Simulation" type="Node3D"]
+script = ExtResource("1_y4pxd")
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.999848, 0.0151142, -0.0087262, 0, 0.5, 0.866025, 0.0174524, -0.865894, 0.499924, 0, 0, 0)
+shadow_enabled = true
+
+[node name="CSGMesh3D" type="CSGMesh3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.137, -0.514)
+mesh = SubResource("BoxMesh_lfnfg")
+material = SubResource("StandardMaterial3D_a4epx")
+
+[node name="CSGMesh3D" type="CSGMesh3D" parent="CSGMesh3D"]
+transform = Transform3D(0.9, 0, 0, 0, 0.9, 0, 0, 0, 0.9, -0.0139458, 0.0603324, 0.0893146)
+operation = 2
+mesh = SubResource("BoxMesh_lfnfg")
+material = SubResource("StandardMaterial3D_jlt8d")
+
+[node name="RigidBody3D" type="RigidBody3D" parent="CSGMesh3D"]
+physics_material_override = SubResource("PhysicsMaterial_sa5sq")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="CSGMesh3D/RigidBody3D"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -0.5)
+shape = SubResource("BoxShape3D_pwmi7")
+
+[node name="fluid" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -0.1)
+script = ExtResource("2_ynemx")
+
+[node name="CharacterBody3D" type="CharacterBody3D" parent="."]
+script = ExtResource("3_khock")
+
+[node name="Camera3D" type="Camera3D" parent="CharacterBody3D"]
+script = ExtResource("2_mbx33")

@@ -1,6 +1,7 @@
 [gd_scene load_steps=10 format=3 uid="uid://7tdm5gdah8tu"]
 
 [ext_resource type="Script" path="res://Node3D.gd" id="1_y4pxd"]
+[ext_resource type="PhysicsMaterial" uid="uid://b3w0wf36n4ng8" path="res://new_physics_material.tres" id="2_ilgna"]
 [ext_resource type="Script" path="res://scenes/Camera3D.gd" id="2_mbx33"]
 [ext_resource type="Script" path="res://scripts/Fluid.gd" id="2_ynemx"]
 [ext_resource type="Script" path="res://scenes/CharacterBody3D.gd" id="3_khock"]
@@ -12,8 +13,6 @@ albedo_color = Color(1, 0, 0, 1)
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_jlt8d"]
 albedo_color = Color(1, 0, 0, 1)
-
-[sub_resource type="PhysicsMaterial" id="PhysicsMaterial_sa5sq"]
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_pwmi7"]
 size = Vector3(100, 10, 100)
@@ -37,7 +36,7 @@ mesh = SubResource("BoxMesh_lfnfg")
 material = SubResource("StandardMaterial3D_jlt8d")
 
 [node name="RigidBody3D" type="RigidBody3D" parent="CSGMesh3D"]
-physics_material_override = SubResource("PhysicsMaterial_sa5sq")
+physics_material_override = ExtResource("2_ilgna")
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="CSGMesh3D/RigidBody3D"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -0.5)

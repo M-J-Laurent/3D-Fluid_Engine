@@ -8,10 +8,11 @@ var numParticles=10
 @export var target_viscosity = 1
 
 var fluidType= preload("res://materials/water.tres")
+var materialType = preload("res://new_physics_material.tres")
 	
 # Called when the node enters the scene tree for the first time.
 func _ready():
-	var currentParticle=particle.create(0,0,-0.5, 0.01, fluidType)
+	var currentParticle=particle.create(0,0,-0.5, 0.01, fluidType, materialType)
 	Particles.append(currentParticle)
 	add_child(Particles[0])
 	#print(Particles[0].velocity)

@@ -22,7 +22,7 @@ static func create(x,y,z, rad, type):
 	instance.position =  Vector3(x,y,z)
 	instance.add_child(instance.body)
 	instance.body.add_child(instance.colision)
-	instance.body.position = instance.position
+	#instance.body.position = instance.position
 	instance.body.radius=rad
 	instance.body.material = type
 	
@@ -30,6 +30,6 @@ static func create(x,y,z, rad, type):
 	shape.radius=rad
 	
 	instance.colision.shape = shape
-	instance.colision.position = instance.position
+	#instance.colision.position = instance.position
 	return instance
 # Called when the node enters the scene tree for the first time.

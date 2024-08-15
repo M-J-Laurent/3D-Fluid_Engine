@@ -23,7 +23,7 @@ func _process(delta):
 static func create(x,y,z, rad, fluidtype, materialPhysics):
 	var instance = particle.new() 
 	instance.physics_material_override = materialPhysics
-	instance.global_position =  Vector3(x,y,z)
+	instance.position =  Vector3(x,y,z)
 	instance.add_child(instance.body)
 	instance.add_child(instance.colision)
 	instance.body.material = fluidtype

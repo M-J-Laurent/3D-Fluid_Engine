@@ -12,11 +12,12 @@ var materialType = preload("res://materials/PhysicsWater.tres")
 	
 # Called when the node enters the scene tree for the first time.
 func _ready():
-	var currentParticle=particle.create(0,0,-1, 0.01, fluidType, materialType)
-	Particles.append(currentParticle)
-	add_child(Particles[0])
+	for i in range(5):
+		var currentParticle=particle.create(0+i*(0.2),0,-1.5, 0.1, fluidType, materialType)
+		Particles.append(currentParticle)
+		add_child(Particles[i])
 	#print(Particles[0].velocity)
-	print(Particles[0].global_position)
+	
 	print()
 	pass 
 
@@ -24,6 +25,6 @@ func _ready():
 # Called every frame. 'delta' is the elapsed time since the previous frame.
 func _process(delta):
 	#Particles[0]._process(delta)
-	#print(Particles[0].global_position)
+	print(Particles[0].global_position)
 	pass
 

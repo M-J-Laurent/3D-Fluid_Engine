@@ -6,15 +6,15 @@ var colision = CollisionShape3D.new()
 var gravConstant = 9.8
 
 func _ready():
-	print(get_collision_layer_value(1))
+#	print(get_collision_layer_value(1))
 	pass # Replace with function body.
 
 
 func _process(delta):
 	#if len(get_colliding_bodies())>0:
-	if get_contact_count()>0:
-		print(get_contact_count())
-		print(get_colliding_bodies())
+#	if get_contact_count()>0:
+#		print(get_contact_count())
+#		print(get_colliding_bodies())
 	
 	
 	pass

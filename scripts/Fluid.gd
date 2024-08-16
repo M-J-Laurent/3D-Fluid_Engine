@@ -25,6 +25,6 @@ func _ready():
 # Called every frame. 'delta' is the elapsed time since the previous frame.
 func _process(delta):
 	#Particles[0]._process(delta)
-	print(Particles[0].global_position)
+#	print(Particles[0].global_position)
 	pass
 

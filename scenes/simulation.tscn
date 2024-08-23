@@ -1,9 +1,8 @@
-[gd_scene load_steps=9 format=3 uid="uid://7tdm5gdah8tu"]
+[gd_scene load_steps=8 format=3 uid="uid://7tdm5gdah8tu"]
 
-[ext_resource type="Script" path="res://Node3D.gd" id="1_y4pxd"]
 [ext_resource type="Script" path="res://scenes/Camera3D.gd" id="2_mbx33"]
-[ext_resource type="Script" path="res://scripts/Fluid.gd" id="2_ynemx"]
 [ext_resource type="Script" path="res://scenes/CharacterBody3D.gd" id="3_khock"]
+[ext_resource type="Script" path="res://scripts/NewFluid.gd" id="4_ldgyb"]
 [ext_resource type="Script" path="res://scripts/Border.gd" id="7_o5260"]
 
 [sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_qfivf"]
@@ -20,7 +19,6 @@ tonemap_mode = 2
 glow_enabled = true
 
 [node name="Simulation" type="Node3D"]
-script = ExtResource("1_y4pxd")
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="."]
 environment = SubResource("Environment_0jb3i")
@@ -39,5 +37,5 @@ script = ExtResource("2_mbx33")
 [node name="Border" type="StaticBody3D" parent="."]
 script = ExtResource("7_o5260")
 
-[node name="fluid" type="Node3D" parent="."]
-script = ExtResource("2_ynemx")
+[node name="Newfluid" type="Node3D" parent="."]
+script = ExtResource("4_ldgyb")

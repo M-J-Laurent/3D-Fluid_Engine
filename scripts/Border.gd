@@ -34,7 +34,7 @@ func _ready():
 	
 	
 	outer.global_position=Vector3.ZERO
-	inner.global_position=Vector3(0,0.2,0)
+	inner.global_position=Vector3(0,0.1,0)
 #	bottomFace.global_position=Vector3(0,-0.9,0)
 #	rightFace.global_position=Vector3(2.5,0,0)
 #	leftFace.global_position=Vector3(-2.5,0,0)
@@ -42,7 +42,7 @@ func _ready():
 #	backwardFace.global_position=Vector3(0,0,2.5)
 
 	outer.size= Vector3(5,2,5)
-	inner.size= Vector3(4.8,2,4.8)
+	inner.size= Vector3(4.6,1.8,4.6)
 #	bottomFace.shape.size=Vector3(4.8,0.5,4.8)
 #	rightFace.shape.size=Vector3(0.2,2,4.8)
 #	leftFace.shape.size=Vector3(0.2,2,4.8)

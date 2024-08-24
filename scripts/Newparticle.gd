@@ -18,9 +18,9 @@ func _ready():
 
 
 func _process(delta):
-	velocity+= Vector3.DOWN * gravConstant * delta
-	_handle_bounds(boundary.x, boundary.y, boundary.z, boundPosition)
-	global_position+= velocity * delta
+#	velocity+= Vector3.DOWN * gravConstant * delta
+#	_handle_bounds(boundary.x, boundary.y, boundary.z, boundPosition)
+#	global_position+= velocity * delta
 	
 	pass
 

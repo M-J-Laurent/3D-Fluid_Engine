@@ -2,13 +2,24 @@ extends Node3D
 class_name Newfluid
 
 var Particles:Array[Newparticle] = []
+var Densities:Array[float]=[]
+
+@export var dampMultiplier = 0.9
+@export var target_density = 1
+@export var pressureMultiplier=1
+@export var target_viscosity = 1
+@export var smoothing_rad_mult = 10
+
+var gravConstant := 9.8
 
 const Water_grams_per_mole= 18.02
 const grams_per_liter_Water= 1000.0
 const mole_per_liter_Water = grams_per_liter_Water/Water_grams_per_mole
 const CubicMeter_per_liter_Water = 0.001
 const mole_per_CubicMeter_Water = mole_per_liter_Water / CubicMeter_per_liter_Water
+@warning_ignore("narrowing_conversion")
 const Avagadros_Number_powers:int = pow(10,18)
+@warning_ignore("narrowing_conversion")
 const Avagadros_Number_accuratepart:int = 6.02*pow(10,5)
 const molecules_per_CubicMeter_accuratepart= mole_per_CubicMeter_Water*Avagadros_Number_accuratepart
 
@@ -24,18 +35,13 @@ const space_between_molecules= 0.29*pow(10,-9)
 @export var order_of_inacuracy= 27
 var inacuracy_multiplier = max(pow(10,(25-18)), pow(10,min(order_of_inacuracy-18,18)))
 
+@warning_ignore("narrowing_conversion")
 var inacurate_molecules_per_CubicMeter:int = pow(inacuracy_multiplier,-1) * molecules_per_CubicMeter_accuratepart
 var inacurate_CubicMeter_per_molecule = inacuracy_multiplier * CubicMeter_per_molecule_accuratepart
 
 var inacurate_space_between_molecules= inacuracy_multiplier * space_between_molecules
 var inacurate_radius = snapped(pow((inacurate_CubicMeter_per_molecule * (3.0/(4.0*PI))), 1.0/3.0), 0.0001)
 
-
-
-@export var dampMultiplier = 0.9
-@export var target_density = 1
-@export var target_viscosity = 1
-@export var smoothing_rad_mult = 4
 
 var smoothing_radius = inacurate_radius * smoothing_rad_mult
 
@@ -71,6 +77,7 @@ func _ready():
 func _generate_water(l,w,h, _position):
 	var volume = l * w * h
 	var num_of_particles:int= volume * inacurate_molecules_per_CubicMeter
+	num_of_particles = 100
 	var edge = Vector3(_position.x + (l * 0.5), _position.y + (h * 0.5), _position.z + (w * 0.5))
 #	for i in range(num_of_particles):
 #		Particles.append(particle.create(edge.x - ((i % num_of_particles) * inacurate_space_between_molecules),edge.y, edge.z - ((i % num_of_particles) * inacurate_space_between_molecules), inacurate_radius, fluidType, materialType))
@@ -85,12 +92,28 @@ func _generate_water(l,w,h, _position):
 		
 # Called every frame. 'delta' is the elapsed time since the previous frame.
 
+func _handle_bounds(particle_idx, l, w, h, _position):
+	var relative_Pposition = abs(global_position - _position)
+#	print()
+	if relative_Pposition.x >= (l)/2-inacurate_radius:
+		Particles[particle_idx].velocity.x *= -1 * dampMultiplier
+	if relative_Pposition.y >= (h)/2-inacurate_radius:
+		Particles[particle_idx].velocity.y *= -1 * dampMultiplier
+	if relative_Pposition.z >= (w)/2-inacurate_radius:
+		Particles[particle_idx].velocity.z *= -1 * dampMultiplier
+
 func _smoothing_function(radius, distance):
 	var volume = (PI*pow(radius,5))/10.0
 	var value = max(0,radius-distance)
 	return pow(value,3)/volume
+
+func _smoothing_function_derivative(radius,distance):
+	if distance >=radius: return 0
+	var difference = radius - distance
+	var scalar = -15/ (PI * pow(radius,5))
+	return scalar * pow(difference,2)
 	
-func _Caluclate_Density(CurrentParticle:int):
+func _Calculate_Density(CurrentParticle:int):
 	var density:float = 0
 	const mass:float = 1
 	for _particle in range(len(Particles)):
@@ -100,9 +123,61 @@ func _Caluclate_Density(CurrentParticle:int):
 			density+= mass*influence
 	return density
 
-func _process(delta):
+func _Desnity_to_Pressure(density:float):
+	var Density_error= density-target_density
+	var pressure = Density_error * pressureMultiplier
+	return pressure
+
+func _Calculate_Property_Gradient(CurrentParticle:int):
+	var gradientProperty:Vector3 = Vector3.ZERO
+	const mass:float = 1
+	for _particle in range(len(Particles)):
+		if _particle!=CurrentParticle:
+			var distance:float = abs(Particles[CurrentParticle].global_position.distance_to(Particles[_particle].global_position))
+			var direction = Vector3.ZERO
+			if distance>0:
+				direction = (Particles[CurrentParticle].global_position-Particles[_particle].global_position)/distance
+			else:
+				var rng = RandomNumberGenerator.new()
+				direction= Vector3(rng.randi_range(-1,1), rng.randi_range(-1,1), rng.randi_range(-1,1))
+			var slope:float = _smoothing_function_derivative(smoothing_radius, distance)
+			var density= Densities[_particle]
+			gradientProperty+= density * direction * slope * mass / density
+	return gradientProperty
 	
-#	if len(Particles)>0:
-#		print(Particles[0].global_position)
+func _Calculate_Pressure(CurrentParticle:int):
+	var PressureForce:Vector3 = Vector3.ZERO
+	const mass:float = 1
+	for _particle in range(len(Particles)):
+		if _particle!=CurrentParticle:
+			var distance:float = abs(Particles[CurrentParticle].global_position.distance_to(Particles[_particle].global_position))
+			var direction = Vector3.ZERO
+			if distance>0:
+				direction = (Particles[CurrentParticle].global_position-Particles[_particle].global_position)/distance
+			else:
+				var rng = RandomNumberGenerator.new()
+				direction= Vector3(rng.randi_range(-1,1), rng.randi_range(-1,1), rng.randi_range(-1,1))
+			var slope:float = _smoothing_function_derivative(smoothing_radius, distance)
+			var density= Densities[_particle]
+			PressureForce+= _Desnity_to_Pressure(density) * direction * slope * mass / density
+	return PressureForce
+
+
+func _process(delta):
+	if len(Particles)==100:
+		Densities=[]
+		for i in range(len(Particles)):
+			Particles[i].velocity+= Vector3.DOWN * gravConstant * delta
+			Densities.append(_Calculate_Density(i))
+		for i in range(len(Particles)):
+			var pressureForce = _Calculate_Pressure(i)
+			var pressure_acceleration = pressureForce/Densities[i]
+			Particles[i].velocity+= pressure_acceleration * delta
+		for i in range(len(Particles)):
+			_handle_bounds(i, boundary_dim.x, boundary_dim.y, boundary_dim.z, boundary_pos)
+			Particles[i].global_position+= Particles[i].velocity * delta
+		
+	#	if len(Particles)>0:
+	#		print(Particles[0].global_position)
 	pass
 

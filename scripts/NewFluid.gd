@@ -4,6 +4,8 @@ class_name Newfluid
 var Particles:Array[Newparticle] = []
 var Densities:Array[float]=[]
 
+var rng = RandomNumberGenerator.new()
+
 @export var dampMultiplier = 0.9
 @export var target_density = 1
 @export var pressureMultiplier=1
@@ -77,27 +79,28 @@ func _ready():
 func _generate_water(l,w,h, _position):
 	var volume = l * w * h
 	var num_of_particles:int= volume * inacurate_molecules_per_CubicMeter
-	num_of_particles = 100
-	var edge = Vector3(_position.x + (l * 0.5), _position.y + (h * 0.5), _position.z + (w * 0.5))
+	num_of_particles = 150
+	var edge = Vector3(_position.x + (l * 0.5) - inacurate_radius, _position.y + (h * 0.5) - inacurate_radius, _position.z + (w * 0.5) - inacurate_radius)
 #	for i in range(num_of_particles):
 #		Particles.append(particle.create(edge.x - ((i % num_of_particles) * inacurate_space_between_molecules),edge.y, edge.z - ((i % num_of_particles) * inacurate_space_between_molecules), inacurate_radius, fluidType, materialType))
 #		add_child(Particles[i])
 	for i in range(num_of_particles):
-		await get_tree().create_timer(0.01).timeout
-		if i%2==0:
-			Particles.append(Newparticle.create(_position.x,_position.y,_position.z, inacurate_radius, fluidType, boundary_dim, boundary_pos, dampMultiplier))
-		else:
-			Particles.append(Newparticle.create(_position.x+0.05,_position.y,_position.z, inacurate_radius, fluidType, boundary_dim, boundary_pos, dampMultiplier))
+#		await get_tree().create_timer(0.01).timeout
+		Particles.append(Newparticle.create(edge.x - rng.randf_range(0,l-(2*inacurate_radius)), edge.y - rng.randf_range(0,h-(2*inacurate_radius)), edge.z - rng.randf_range(0,w-(2*inacurate_radius)), inacurate_radius, fluidType, boundary_dim, boundary_pos, dampMultiplier))
+#		if i%2==0:
+#			Particles.append(Newparticle.create(_position.x,_position.y,_position.z, inacurate_radius, fluidType, boundary_dim, boundary_pos, dampMultiplier))
+#		else:
+#			Particles.append(Newparticle.create(_position.x+0.05,_position.y,_position.z, inacurate_radius, fluidType, boundary_dim, boundary_pos, dampMultiplier))
 		add_child(Particles[i])
 		
 # Called every frame. 'delta' is the elapsed time since the previous frame.
 
 func _handle_bounds(particle_idx, l, w, h, _position):
-	var relative_Pposition = abs(global_position - _position)
-#	print()
+	var relative_Pposition = abs(Particles[particle_idx].global_position - _position)
 	if relative_Pposition.x >= (l)/2-inacurate_radius:
 		Particles[particle_idx].velocity.x *= -1 * dampMultiplier
 	if relative_Pposition.y >= (h)/2-inacurate_radius:
+#		print("hi")
 		Particles[particle_idx].velocity.y *= -1 * dampMultiplier
 	if relative_Pposition.z >= (w)/2-inacurate_radius:
 		Particles[particle_idx].velocity.z *= -1 * dampMultiplier
@@ -138,7 +141,6 @@ func _Calculate_Property_Gradient(CurrentParticle:int):
 			if distance>0:
 				direction = (Particles[CurrentParticle].global_position-Particles[_particle].global_position)/distance
 			else:
-				var rng = RandomNumberGenerator.new()
 				direction= Vector3(rng.randi_range(-1,1), rng.randi_range(-1,1), rng.randi_range(-1,1))
 			var slope:float = _smoothing_function_derivative(smoothing_radius, distance)
 			var density= Densities[_particle]
@@ -159,12 +161,12 @@ func _Calculate_Pressure(CurrentParticle:int):
 				direction= Vector3(rng.randi_range(-1,1), rng.randi_range(-1,1), rng.randi_range(-1,1))
 			var slope:float = _smoothing_function_derivative(smoothing_radius, distance)
 			var density= Densities[_particle]
-			PressureForce+= _Desnity_to_Pressure(density) * direction * slope * mass / density
+			PressureForce+= -_Desnity_to_Pressure(density) * direction * slope * mass / density
 	return PressureForce
 
 
 func _process(delta):
-	if len(Particles)==100:
+	if len(Particles)==150:
 		Densities=[]
 		for i in range(len(Particles)):
 			Particles[i].velocity+= Vector3.DOWN * gravConstant * delta

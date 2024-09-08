@@ -6,11 +6,11 @@ var Densities:Array[float]=[]
 
 var rng = RandomNumberGenerator.new()
 
-@export var dampMultiplier = 0.9
-@export var target_density = 1
-@export var pressureMultiplier=1
-@export var target_viscosity = 1
-@export var smoothing_rad_mult = 10
+@export var dampMultiplier:float = 0.95
+@export var target_density:float = 0.005
+@export var pressureMultiplier:float =5
+@export var target_viscosity:float = 1
+@export var smoothing_rad_mult:float = 2.5
 
 var gravConstant := 9.8
 
@@ -63,7 +63,7 @@ func _ready():
 	print(inacurate_molecules_per_CubicMeter)
 	print(inacurate_CubicMeter_per_molecule)
 	print(inacurate_radius)
-	
+	print(smoothing_radius)
 #	for i in range(5):
 #		var currentParticle=particle.create(0+i*(0.2), 0, -1.5, inacurate_radius, fluidType, materialType)
 #		Particles.append(currentParticle)
@@ -79,7 +79,7 @@ func _ready():
 func _generate_water(l,w,h, _position):
 	var volume = l * w * h
 	var num_of_particles:int= volume * inacurate_molecules_per_CubicMeter
-	num_of_particles = 150
+	num_of_particles = 200
 	var edge = Vector3(_position.x + (l * 0.5) - inacurate_radius, _position.y + (h * 0.5) - inacurate_radius, _position.z + (w * 0.5) - inacurate_radius)
 #	for i in range(num_of_particles):
 #		Particles.append(particle.create(edge.x - ((i % num_of_particles) * inacurate_space_between_molecules),edge.y, edge.z - ((i % num_of_particles) * inacurate_space_between_molecules), inacurate_radius, fluidType, materialType))
@@ -96,15 +96,26 @@ func _generate_water(l,w,h, _position):
 # Called every frame. 'delta' is the elapsed time since the previous frame.
 
 func _handle_bounds(particle_idx, l, w, h, _position):
-	var relative_Pposition = abs(Particles[particle_idx].global_position - _position)
-	if relative_Pposition.x >= (l)/2-inacurate_radius:
+	var relative_Pposition = Particles[particle_idx].global_position - _position
+	if abs(relative_Pposition.x) >= (l)/2 -inacurate_radius:
 		Particles[particle_idx].velocity.x *= -1 * dampMultiplier
-	if relative_Pposition.y >= (h)/2-inacurate_radius:
-#		print("hi")
+	if relative_Pposition.y <= -(h)/2 +inacurate_radius:
+		if relative_Pposition.y> (h)/2:
+			print(Particles[particle_idx].velocity.y)
 		Particles[particle_idx].velocity.y *= -1 * dampMultiplier
-	if relative_Pposition.z >= (w)/2-inacurate_radius:
+	if abs(relative_Pposition.z) >= (w)/2 -inacurate_radius:
 		Particles[particle_idx].velocity.z *= -1 * dampMultiplier
 
+#func _handle_bounds(Particle, l, w, h, _position):
+#	var relative_Pposition = abs(Particle.global_position - _position)
+#	if relative_Pposition.x >= (l)/2 -inacurate_radius:
+#		Particle.velocity.x *= -1 * dampMultiplier
+#	if relative_Pposition.y >= (h)/2 -inacurate_radius:
+##		print("hi")
+#		Particle.velocity.y *= -1 * dampMultiplier
+#	if relative_Pposition.z >= (w)/2 -inacurate_radius:
+#		Particle.velocity.z *= -1 * dampMultiplier
+#	return Particle
 func _smoothing_function(radius, distance):
 	var volume = (PI*pow(radius,5))/10.0
 	var value = max(0,radius-distance)
@@ -112,7 +123,7 @@ func _smoothing_function(radius, distance):
 
 func _smoothing_function_derivative(radius,distance):
 	if distance >=radius: return 0
-	var difference = radius - distance
+	var difference = max(0,radius - distance)
 	var scalar = -15/ (PI * pow(radius,5))
 	return scalar * pow(difference,2)
 	
@@ -123,6 +134,10 @@ func _Calculate_Density(CurrentParticle:int):
 		if _particle!=CurrentParticle:
 			var distance:float = abs(Particles[CurrentParticle].global_position.distance_to(Particles[_particle].global_position))
 			var influence:float = _smoothing_function(smoothing_radius, distance)
+			if influence>10:
+				print(distance)
+				print(influence)
+				print()
 			density+= mass*influence
 	return density
 
@@ -153,33 +168,97 @@ func _Calculate_Pressure(CurrentParticle:int):
 	for _particle in range(len(Particles)):
 		if _particle!=CurrentParticle:
 			var distance:float = abs(Particles[CurrentParticle].global_position.distance_to(Particles[_particle].global_position))
+			if distance > smoothing_radius: continue
 			var direction = Vector3.ZERO
 			if distance>0:
 				direction = (Particles[CurrentParticle].global_position-Particles[_particle].global_position)/distance
 			else:
-				var rng = RandomNumberGenerator.new()
 				direction= Vector3(rng.randi_range(-1,1), rng.randi_range(-1,1), rng.randi_range(-1,1))
+				if direction.x ==0 and direction.y ==0 and direction.z==0:
+					var axis=rng.randi_range(0,2)
+					var Sign= rng.randi_range(1,2)
+					var pos:float
+					if Sign==1:
+						pos=-1
+					else:
+						pos=1
+					if axis==0:
+						direction.x=pos
+					elif axis==1:
+						direction.y=pos
+					else:
+						direction.z=pos
 			var slope:float = _smoothing_function_derivative(smoothing_radius, distance)
 			var density= Densities[_particle]
+			var test= _Desnity_to_Pressure(density) * direction * slope * mass / density
+#			if test.x >50 or test.x<-50 or test.y >50 or test.y<-50 or test.z >50 or test.z<-50:
+#				print(_Desnity_to_Pressure(density))
+#				print(direction)
+#				print(slope)
+#				print(density)
+#				print()
 			PressureForce+= -_Desnity_to_Pressure(density) * direction * slope * mass / density
+#	print(PressureForce)
 	return PressureForce
 
 
+func _thread_bound_position(Particle, delta):
+	var boundary_dim=Vector3(4.6,4.6,1.8)
+	var boundary_pos=Vector3(Vector3(0,0.1,0))
+	Particle=_handle_bounds(Particle, boundary_dim.x, boundary_dim.y, boundary_dim.z, boundary_pos)
+	Particle.global_position+= Particle.velocity * delta
+	Particle=_handle_bounds(Particle, boundary_dim.x, boundary_dim.y, boundary_dim.z, boundary_pos)
+	return Particle
+	
 func _process(delta):
-	if len(Particles)==150:
+	var Threads= []
+	if len(Particles)==200:
 		Densities=[]
 		for i in range(len(Particles)):
 			Particles[i].velocity+= Vector3.DOWN * gravConstant * delta
-			Densities.append(_Calculate_Density(i))
+			var dens=_Calculate_Density(i)
+#			print(dens)
+#			print(dens)
+			Densities.append(dens)
 		for i in range(len(Particles)):
 			var pressureForce = _Calculate_Pressure(i)
-			var pressure_acceleration = pressureForce/Densities[i]
+			var pressure_acceleration=Vector3.ZERO
+			if Densities[i]>0:
+				pressure_acceleration = pressureForce/Densities[i]
+				var vel=pressure_acceleration*delta
+					
+					
+				
+#				print(vel)
 			Particles[i].velocity+= pressure_acceleration * delta
+#			if Particles[i].velocity.x>25 or Particles[i].velocity.x<-25 or Particles[i].velocity.y>25 or Particles[i].velocity.y<-25 or Particles[i].velocity.z>25 or Particles[i].velocity.z<-25:
+#				print(Particles[i].velocity)
+#		for i in range(len(Particles)):
+#			Threads.append(Thread.new())
+#			Particles[i]=Threads[i].start(_thread_bound_position.bind(Particles[i], delta))
+#			Threads[i].wait_to_finish()
 		for i in range(len(Particles)):
+			if Particles[i].velocity!=Vector3.ZERO:
+				if Particles[i].velocity.x/abs(Particles[i].velocity.x) ==1:
+					Particles[i].velocity.x=min(Particles[i].velocity.x,0.5)
+				else:
+					Particles[i].velocity.x=max(Particles[i].velocity.x,-0.5)
+
+				if Particles[i].velocity.y/abs(Particles[i].velocity.y) ==1:
+					Particles[i].velocity.y=min(Particles[i].velocity.y,0.5)
+				else:
+					Particles[i].velocity.y=max(Particles[i].velocity.y,-0.5)
+
+				if Particles[i].velocity.z/abs(Particles[i].velocity.z) ==1:
+					Particles[i].velocity.z=min(Particles[i].velocity.z,0.5)
+				else:
+					Particles[i].velocity.z=max(Particles[i].velocity.z,-0.5)
+			print(Densities[i])
+			print(Particles[i].velocity)
+			print()
 			_handle_bounds(i, boundary_dim.x, boundary_dim.y, boundary_dim.z, boundary_pos)
 			Particles[i].global_position+= Particles[i].velocity * delta
-		
+#			_handle_bounds(i, boundary_dim.x, boundary_dim.y, boundary_dim.z, boundary_pos)
 	#	if len(Particles)>0:
 	#		print(Particles[0].global_position)
 	pass
-

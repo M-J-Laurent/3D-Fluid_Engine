@@ -39,6 +39,3 @@ script = ExtResource("7_o5260")
 
 [node name="Newfluid" type="Node3D" parent="."]
 script = ExtResource("4_ldgyb")
-target_density = 3
-pressureMultiplier = 10
-smoothing_rad_mult = 5

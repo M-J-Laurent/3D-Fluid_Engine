@@ -7,10 +7,10 @@ var Densities:Array[float]=[]
 var rng = RandomNumberGenerator.new()
 
 @export var dampMultiplier:float = 0.95
-@export var target_density:float = 0.005
-@export var pressureMultiplier:float =5
+@export var target_density:float = 0.07
+@export var pressureMultiplier:float =3
 @export var target_viscosity:float = 1
-@export var smoothing_rad_mult:float = 2.5
+@export var smoothing_rad_mult:float = 3.5
 
 var gravConstant := 9.8
 
@@ -52,6 +52,8 @@ var boundary_pos=Vector3(Vector3(0,0.1,0))
 	
 var fluidType= preload("res://materials/water.tres")
 var materialType = preload("res://materials/PhysicsWater.tres")
+
+
 	
 # Called when the node enters the scene tree for the first time.
 func _ready():
@@ -73,7 +75,6 @@ func _ready():
 	print()
 	print((1.8-inacurate_radius)/2)
 	_generate_water(boundary_dim.x, boundary_dim.y, boundary_dim.z, boundary_pos)
-	
 	pass 
 
 func _generate_water(l,w,h, _position):
@@ -117,14 +118,29 @@ func _handle_bounds(particle_idx, l, w, h, _position):
 #		Particle.velocity.z *= -1 * dampMultiplier
 #	return Particle
 func _smoothing_function(radius, distance):
+	distance/=radius
+	radius=1
 	var volume = (PI*pow(radius,5))/10.0
 	var value = max(0,radius-distance)
 	return pow(value,3)/volume
 
+func _smoothing_function2(distance):
+	var volume = (PI*pow(1,5))/10.0
+	var value = max(0,1-distance)
+	return pow(value,3)/volume
+
 func _smoothing_function_derivative(radius,distance):
 	if distance >=radius: return 0
+	distance/=radius
+	radius=1
 	var difference = max(0,radius - distance)
-	var scalar = -15/ (PI * pow(radius,5))
+	var scalar = -30/ (PI * pow(radius,5))
+	return scalar * pow(difference,2)
+	
+func _smoothing_function_derivative2(distance):
+	if distance >=1: return 0
+	var difference = max(0,1 - distance)
+	var scalar = -15/ (PI * pow(1,5))
 	return scalar * pow(difference,2)
 	
 func _Calculate_Density(CurrentParticle:int):
@@ -191,9 +207,9 @@ func _Calculate_Pressure(CurrentParticle:int):
 			var slope:float = _smoothing_function_derivative(smoothing_radius, distance)
 			var density= Densities[_particle]
 			var test= _Desnity_to_Pressure(density) * direction * slope * mass / density
-#			if test.x >50 or test.x<-50 or test.y >50 or test.y<-50 or test.z >50 or test.z<-50:
+#			if test.x >20 or test.x<-20 or test.y >20 or test.y<-20 or test.z >20 or test.z<-20:
 #				print(_Desnity_to_Pressure(density))
-#				print(direction)
+#				print(distance)
 #				print(slope)
 #				print(density)
 #				print()
@@ -210,16 +226,21 @@ func _thread_bound_position(Particle, delta):
 	Particle=_handle_bounds(Particle, boundary_dim.x, boundary_dim.y, boundary_dim.z, boundary_pos)
 	return Particle
 	
+
 func _process(delta):
 	var Threads= []
+	var avDens=0
 	if len(Particles)==200:
 		Densities=[]
 		for i in range(len(Particles)):
 			Particles[i].velocity+= Vector3.DOWN * gravConstant * delta
 			var dens=_Calculate_Density(i)
+			avDens+=dens
 #			print(dens)
 #			print(dens)
 			Densities.append(dens)
+		avDens/=len(Particles)
+		print(avDens)
 		for i in range(len(Particles)):
 			var pressureForce = _Calculate_Pressure(i)
 			var pressure_acceleration=Vector3.ZERO
@@ -253,9 +274,9 @@ func _process(delta):
 					Particles[i].velocity.z=min(Particles[i].velocity.z,0.5)
 				else:
 					Particles[i].velocity.z=max(Particles[i].velocity.z,-0.5)
-			print(Densities[i])
-			print(Particles[i].velocity)
-			print()
+#			print(Densities[i])
+#			print(Particles[i].velocity)
+#			print()
 			_handle_bounds(i, boundary_dim.x, boundary_dim.y, boundary_dim.z, boundary_pos)
 			Particles[i].global_position+= Particles[i].velocity * delta
 #			_handle_bounds(i, boundary_dim.x, boundary_dim.y, boundary_dim.z, boundary_pos)

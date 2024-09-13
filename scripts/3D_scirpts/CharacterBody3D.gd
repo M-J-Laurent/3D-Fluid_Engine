@@ -1,10 +1,13 @@
-extends CharacterBody3D
 
+extends CharacterBody3D
 
 @export var SPEED = 1.0
 @export var JUMP_VELOCITY = 3
 @export var mouse_sense =0.1
 @export var sprint_multiplier = 2
+
+
+var menu:bool = false
 
 # Get the gravity from the project settings to be synced with RigidBody nodes.
 var gravity = ProjectSettings.get_setting("physics/3d/default_gravity")
@@ -46,7 +49,12 @@ func _physics_process(delta):
 #		velocity.x = move_direction.x * SPEED  JUMP_VELOCITY
 #		velocity.z = move_direction.z * SPEED - JUMP_VELOCITY
 	if Input.is_action_just_pressed("menu"):
-		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+		if menu:
+			Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
+			menu=false
+		else:
+			Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+			menu=true
 
 	# Get the input direction and handle the movement/deceleration.
 	# As good practice, you should replace UI actions with custom gameplay actions.

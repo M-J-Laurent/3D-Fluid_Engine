@@ -1,0 +1,101 @@
+[gd_scene load_steps=15 format=3 uid="uid://yu8ecyv7uo10"]
+
+[ext_resource type="Script" path="res://scripts/2D_scripts/Fluid2D.gd" id="1_mnkdg"]
+[ext_resource type="Script" path="res://scripts/2D_scripts/Border2D.gd" id="2_xw40s"]
+
+[sub_resource type="QuadMesh" id="QuadMesh_fnr4u"]
+size = Vector2(5.2, 0.2)
+
+[sub_resource type="QuadMesh" id="QuadMesh_pauxh"]
+size = Vector2(5.2, 0.2)
+
+[sub_resource type="QuadMesh" id="QuadMesh_1jd50"]
+size = Vector2(0.2, 4.8)
+
+[sub_resource type="QuadMesh" id="QuadMesh_sues0"]
+size = Vector2(0.2, 4.8)
+
+[sub_resource type="QuadMesh" id="QuadMesh_bckhq"]
+size = Vector2(5.2, 0.2)
+
+[sub_resource type="QuadMesh" id="QuadMesh_fadrr"]
+size = Vector2(5.2, 0.2)
+
+[sub_resource type="QuadMesh" id="QuadMesh_rh3d4"]
+size = Vector2(0.2, 4.8)
+
+[sub_resource type="QuadMesh" id="QuadMesh_0y0er"]
+size = Vector2(0.2, 4.8)
+
+[sub_resource type="QuadMesh" id="QuadMesh_oywru"]
+size = Vector2(5.2, 0.2)
+
+[sub_resource type="QuadMesh" id="QuadMesh_1352i"]
+size = Vector2(5.2, 0.2)
+
+[sub_resource type="QuadMesh" id="QuadMesh_reyk3"]
+size = Vector2(0.2, 4.8)
+
+[sub_resource type="QuadMesh" id="QuadMesh_k4g13"]
+size = Vector2(0.2, 4.8)
+
+[node name="Simulation2D" type="Node2D"]
+
+[node name="Camera2D" type="Camera2D" parent="."]
+zoom = Vector2(40, 40)
+
+[node name="Fluid2D" type="Node2D" parent="."]
+script = ExtResource("1_mnkdg")
+target_density = 0.5
+pressureMultiplier = 100.0
+
+[node name="Border2D" type="Node2D" parent="."]
+script = ExtResource("2_xw40s")
+
+[node name="@MeshInstance2D@23861" type="MeshInstance2D" parent="Border2D"]
+position = Vector2(0, -2.5)
+mesh = SubResource("QuadMesh_fnr4u")
+
+[node name="@MeshInstance2D@23862" type="MeshInstance2D" parent="Border2D"]
+position = Vector2(0, 2.5)
+mesh = SubResource("QuadMesh_pauxh")
+
+[node name="@MeshInstance2D@23863" type="MeshInstance2D" parent="Border2D"]
+position = Vector2(2.5, 0)
+mesh = SubResource("QuadMesh_1jd50")
+
+[node name="@MeshInstance2D@23864" type="MeshInstance2D" parent="Border2D"]
+position = Vector2(-2.5, 0)
+mesh = SubResource("QuadMesh_sues0")
+
+[node name="@MeshInstance2D@18596" type="MeshInstance2D" parent="Border2D"]
+position = Vector2(0, -2.5)
+mesh = SubResource("QuadMesh_bckhq")
+
+[node name="@MeshInstance2D@18597" type="MeshInstance2D" parent="Border2D"]
+position = Vector2(0, 2.5)
+mesh = SubResource("QuadMesh_fadrr")
+
+[node name="@MeshInstance2D@18598" type="MeshInstance2D" parent="Border2D"]
+position = Vector2(2.5, 0)
+mesh = SubResource("QuadMesh_rh3d4")
+
+[node name="@MeshInstance2D@18599" type="MeshInstance2D" parent="Border2D"]
+position = Vector2(-2.5, 0)
+mesh = SubResource("QuadMesh_0y0er")
+
+[node name="@MeshInstance2D@18688" type="MeshInstance2D" parent="Border2D"]
+position = Vector2(0, -2.5)
+mesh = SubResource("QuadMesh_oywru")
+
+[node name="@MeshInstance2D@18689" type="MeshInstance2D" parent="Border2D"]
+position = Vector2(0, 2.5)
+mesh = SubResource("QuadMesh_1352i")
+
+[node name="@MeshInstance2D@18690" type="MeshInstance2D" parent="Border2D"]
+position = Vector2(2.5, 0)
+mesh = SubResource("QuadMesh_reyk3")
+
+[node name="@MeshInstance2D@18691" type="MeshInstance2D" parent="Border2D"]
+position = Vector2(-2.5, 0)
+mesh = SubResource("QuadMesh_k4g13")

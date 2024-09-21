@@ -238,7 +238,7 @@ func _thread_bound_position(Particle, delta):
 	
 
 func _process(delta):
-	if tool:
+	if tool or not Engine.is_editor_hint():
 		var Threads= []
 		var avDens=0
 		if len(Particles)== limitParticles or limitParticles==0:

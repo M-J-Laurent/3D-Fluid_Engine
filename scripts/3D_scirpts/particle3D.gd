@@ -1,6 +1,6 @@
 @tool
 extends Node3D
-class_name particle3D
+class_name Particle3D
 
 var body = MeshInstance3D.new()
 #var colision = CollisionShape3D.new()
@@ -20,9 +20,6 @@ func _ready():
 
 func _process(delta):
 #	print(owner)
-	if owner != null:
-		print("hi")
-		body.owner = get_tree().edited_scene_root
 #	velocity+= Vector3.DOWN * gravConstant * delta
 #	_handle_bounds(boundary.x, boundary.y, boundary.z, boundPosition)
 #	global_position+= velocity * delta
@@ -41,7 +38,7 @@ func _handle_bounds(l, w, h, _position):
 
 
 static func create1(x:float,y:float,z:float, rad:float, fluidtype, bounds:Vector3, bound_position:Vector3, damp_multiplier:float, Fowner):
-	var instance = particle3D.new() 
+	var instance = Particle3D.new() 
 	instance.owner= Fowner
 	instance.position =  Vector3(x,y,z)
 	instance.boundary=bounds

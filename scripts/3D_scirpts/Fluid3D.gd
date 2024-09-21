@@ -1,10 +1,11 @@
 @tool
 extends Node3D
-class_name fluid3D
+class_name Fluid3D
 
 @export var tool:bool = false
-var Particles:Array[particle3D] = []
+var Particles:Array[Particle3D] = []
 var Densities:Array[float]=[]
+signal update_density
 
 var rng = RandomNumberGenerator.new()
 
@@ -29,11 +30,11 @@ const Avagadros_Number_powers:int = pow(10,18)
 const Avagadros_Number_accuratepart:int = 6.02*pow(10,5)
 const molecules_per_CubicMeter_accuratepart= mole_per_CubicMeter_Water*Avagadros_Number_accuratepart
 
-var CubicCentimeter_per_molecule_powers=pow(10,-18)
-var CubicCentimeter_per_molecule_accuratepart= 2.989*pow(10,-5)
-var CubicMeter_per_centimeter=pow(10,-6)
-var CubicMeter_per_molecule_accuratepart= CubicMeter_per_centimeter * CubicCentimeter_per_molecule_accuratepart
-var CubicMeter_per_molecule_powers= CubicMeter_per_centimeter * CubicCentimeter_per_molecule_powers
+const CubicCentimeter_per_molecule_powers=pow(10,-18)
+const CubicCentimeter_per_molecule_accuratepart= 2.989*pow(10,-5)
+const CubicMeter_per_centimeter=pow(10,-6)
+const CubicMeter_per_molecule_accuratepart= CubicMeter_per_centimeter * CubicCentimeter_per_molecule_accuratepart
+const CubicMeter_per_molecule_powers= CubicMeter_per_centimeter * CubicCentimeter_per_molecule_powers
 
 const space_between_molecules= 0.29*pow(10,-9)
 
@@ -43,7 +44,7 @@ var inacuracy_multiplier = max(pow(10,(25-18)), pow(10,min(order_of_inacuracy-18
 
 @warning_ignore("narrowing_conversion")
 var inacurate_molecules_per_CubicMeter:int = pow(inacuracy_multiplier,-1) * molecules_per_CubicMeter_accuratepart
-var inacurate_CubicMeter_per_molecule = inacuracy_multiplier * CubicMeter_per_molecule_accuratepart
+var inacurate_CubicMeter_per_molecule = pow(inacuracy_multiplier, 1) * CubicMeter_per_molecule_accuratepart
 
 var inacurate_space_between_molecules= inacuracy_multiplier * space_between_molecules
 var inacurate_radius = snapped(pow((inacurate_CubicMeter_per_molecule * (3.0/(4.0*PI))), 1.0/3.0), 0.0001)
@@ -68,6 +69,7 @@ func _ready():
 	
 	print(inacurate_molecules_per_CubicMeter)
 	print(inacurate_CubicMeter_per_molecule)
+	print(pow(inacurate_CubicMeter_per_molecule,-1))
 	print(inacurate_radius)
 	print(smoothing_radius)
 #	for i in range(5):
@@ -82,8 +84,9 @@ func _ready():
 	pass 
 
 func _generate_water(l,w,h, _position):
-	var volume = l * w * h
+	var volume:int = l * w * h/4
 	var num_of_particles:int= volume * inacurate_molecules_per_CubicMeter
+	print(num_of_particles*4)
 #	num_of_particles = 200
 	var edge = Vector3(_position.x + (l * 0.5) - inacurate_radius, _position.y + (h * 0.5) - inacurate_radius, _position.z + (w * 0.5) - inacurate_radius)
 #	for i in range(num_of_particles):
@@ -94,11 +97,12 @@ func _generate_water(l,w,h, _position):
 #		await get_tree().create_timer(0.01).timeout
 		var Fowner = get_tree().edited_scene_root
 #		print(get_tree().edited_scene_root)
-#		var curparticle=particle3D.new()
+#		var curparticle=Particle3D.new()
 #		curparticle.owner = get_tree().edited_scene_root
 #		Particles.append(curparticle.create(edge.x - rng.randf_range(0,l-(2*inacurate_radius)), edge.y - rng.randf_range(0,h-(2*inacurate_radius)), edge.z - rng.randf_range(0,w-(2*inacurate_radius)), inacurate_radius, fluidType, boundary_dim, boundary_pos, dampMultiplier, Fowner))
-		Particles.append(particle3D.create1(edge.x - rng.randf_range(0,l-(2*inacurate_radius)), edge.y - rng.randf_range(0,h-(2*inacurate_radius)), edge.z - rng.randf_range(0,w-(2*inacurate_radius)), inacurate_radius, fluidType, boundary_dim, boundary_pos, dampMultiplier, Fowner))
+		Particles.append(Particle3D.create1(edge.x - rng.randf_range(0,l-(2*inacurate_radius)), edge.y - rng.randf_range(0,h-(2*inacurate_radius)), edge.z - rng.randf_range(0,w-(2*inacurate_radius)), inacurate_radius, fluidType, boundary_dim, boundary_pos, dampMultiplier, Fowner))
 		Particles[i].owner = Fowner
+#		print(Fowner, " ", get_tree().edited_scene_root)
 		add_child(Particles[i])
 #		Particles[i].owner = get_tree().edited_scene_root
 		
@@ -263,6 +267,7 @@ func _process(delta):
 			else:
 				averagedDensity= ((averagedDensity*num_avgs)+avDens)/(num_avgs+1)
 				num_avgs+=1
+			emit_signal("update_density", averagedDensity)
 			for i in range(len(Particles)):
 				var pressureForce = _Calculate_Pressure(i)
 				var pressure_acceleration=Vector3.ZERO
@@ -299,6 +304,7 @@ func _process(delta):
 				_handle_bounds(i, boundary_dim.x, boundary_dim.y, boundary_dim.z, boundary_pos)
 				Particles[i].global_position+= Particles[i].velocity * delta
 			print(averagedDensity)
+			
 	#			_handle_bounds(i, boundary_dim.x, boundary_dim.y, boundary_dim.z, boundary_pos)
 		#	if len(Particles)>0:
 		#		print(Particles[0].global_position)

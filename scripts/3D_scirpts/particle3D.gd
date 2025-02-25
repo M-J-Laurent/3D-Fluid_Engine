@@ -3,6 +3,7 @@ extends Node3D
 class_name Particle3D
 
 var body = MeshInstance3D.new()
+var CurSimMaterial=null
 #var colision = CollisionShape3D.new()
 
 var gravConstant := 9.8
@@ -11,20 +12,22 @@ var radius:float
 var boundary:Vector3
 var boundPosition:Vector3
 var dampMultiplier:float
+var selected:bool=false
 
 
-func _ready():
-#	print(get_collision_layer_value(1))
-	pass # Replace with function body.
 
-
-func _process(delta):
-#	print(owner)
-#	velocity+= Vector3.DOWN * gravConstant * delta
-#	_handle_bounds(boundary.x, boundary.y, boundary.z, boundPosition)
-#	global_position+= velocity * delta
+func select():
+#	print("hi")
+	var newMaterial = StandardMaterial3D.new()
+	newMaterial.albedo_color=Color(0.5,1,1,1)
+	newMaterial.emission_enabled=true
+	newMaterial.emission=Color(0,0,1,1)
+	newMaterial.emission_energy_multiplier=16
+	body.mesh.set_material(newMaterial)
 	
-	pass
+func deselect():
+	body.mesh.set_material(CurSimMaterial)
+
 
 func _handle_bounds(l, w, h, _position):
 	var relative_Pposition = abs(global_position - _position)
@@ -54,6 +57,7 @@ static func create1(x:float,y:float,z:float, rad:float, fluidtype, bounds:Vector
 	mesh.radial_segments=32
 	mesh.height=rad*2
 	mesh.material = fluidtype
+	instance.CurSimMaterial=fluidtype
 #	var shape = SphereShape3D.new()
 #	shape.radius=rad
 
@@ -63,24 +67,24 @@ static func create1(x:float,y:float,z:float, rad:float, fluidtype, bounds:Vector
 #	instance.colision.shape = shape
 	return instance
 	
-func create(x:float,y:float,z:float, rad:float, fluidtype, bounds:Vector3, bound_position:Vector3, damp_multiplier:float, Fowner):
-	global_position =  Vector3(x,y,z)
-	boundary=bounds
-	boundPosition=bound_position
-	dampMultiplier=damp_multiplier
-	radius=rad
-#	instance.add_child(instance.colision)
-	
-	
-	var mesh= SphereMesh.new()
-	mesh.radius=rad
-	mesh.radial_segments=32
-	mesh.height=rad*2
-	mesh.material = fluidtype
-#	var shape = SphereShape3D.new()
-#	shape.radius=rad
-
-	body.mesh= mesh
-#	print(get_tree(), owner)
-	add_child(body)
-	body.owner = Fowner
+#func create(x:float,y:float,z:float, rad:float, fluidtype, bounds:Vector3, bound_position:Vector3, damp_multiplier:float, Fowner):
+#	global_position =  Vector3(x,y,z)
+#	boundary=bounds
+#	boundPosition=bound_position
+#	dampMultiplier=damp_multiplier
+#	radius=rad
+##	instance.add_child(instance.colision)
+#
+#
+#	var mesh= SphereMesh.new()
+#	mesh.radius=rad
+#	mesh.radial_segments=32
+#	mesh.height=rad*2
+#	mesh.material = fluidtype
+##	var shape = SphereShape3D.new()
+##	shape.radius=rad
+#
+#	body.mesh= mesh
+##	print(get_tree(), owner)
+#	add_child(body)
+#	body.owner = Fowner

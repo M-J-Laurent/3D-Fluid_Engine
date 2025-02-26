@@ -11,10 +11,12 @@ signal selectParticle
 signal StartAttract_Repulse
 signal StopAttract_Repulse
 signal UpdateAttract_Repulse
-var interact=false
 var distanceToInteract=null
+var canInteract=true
+var mouse_button_held=true
 @onready var crosshair=%Crosshair
 @onready var Fluid= %Fluid3D
+
 
 
 
@@ -45,7 +47,7 @@ func SelectParticle():
 	else:
 		emit_signal("selectParticle", -1)
 
-func InteractWithParticles():
+func InteractWithParticles(mode:bool):
 	var particles:Array[Particle3D]= Fluid.get_Particle_array()
 	var dirTo= global_transform.basis.z
 	var closest_particle=null
@@ -59,10 +61,9 @@ func InteractWithParticles():
 		else:
 			if ((dirFrom)-dirTo).length()<error:
 				closest_particle=i
-		if closest_particle:
-			distanceToInteract = particles[closest_particle].global_position.distance_to(global_position)
-			emit_signal("StartAttract_Repulse",1, dirTo,distanceToInteract, global_position)
-			interact=true
+	if closest_particle:
+		distanceToInteract = particles[closest_particle].global_position.distance_to(global_position)
+		emit_signal("StartAttract_Repulse",mode, -dirTo,distanceToInteract, global_position)
 	
 func _unhandled_input(event):
 	if event is InputEventMouseMotion and mouseControlsCamera:
@@ -70,19 +71,60 @@ func _unhandled_input(event):
 		rotation_degrees.x = clamp(rotation_degrees.x, -90.0, 90.0)
 		rotation_degrees.y -= event.relative.x * mouse_sense
 		rotation_degrees.y = wrapf(rotation_degrees.y, 0.0, 360.0)
-		if interact==true and selectedTool=="Interact":
-			emit_signal("UpdateAttract_Repulse", global_transform.basis.z, global_position)
 	if event is InputEventMouseButton and mouseControlsCamera:
-		if event.get_button_index() == 1:
-			if event.is_pressed():
-				if selectedTool=="Select":
+		if event.get_button_index() == 1:  # Left mouse button
+			if event.is_pressed() and not mouse_button_held:
+				print("Mouse button is not held")
+				# Only trigger if it's the first press
+				mouse_button_held=true
+				if selectedTool == "Select":
 					SelectParticle()
-				if selectedTool=="Interact":
-					InteractWithParticles()
-			if not event.is_pressed():
-				if selectedTool=="Interact":
-					emit_signal("StopAttract_Repulse")
+				if selectedTool == "Interact":
+					InteractWithParticles(true)
 					
+#			if event.is_pressed() and mouse_button_held:
+#				if selectedTool == "Interact":
+#					emit_signal("UpdateAttract_Repulse", -global_transform.basis.z, global_position)
+
+			if event.is_released():
+				if selectedTool == "Interact":
+					emit_signal("StopAttract_Repulse")
+				mouse_button_held = false  # Reset on release
+
+		elif event.get_button_index() == 2:  # Right mouse button
+			if event.is_pressed() and not mouse_button_held:
+				mouse_button_held = true
+				if selectedTool == "Interact":
+					InteractWithParticles(false)
+			
+#			if event.is_pressed() and mouse_button_held:
+#				if selectedTool == "Interact":
+#					emit_signal("UpdateAttract_Repulse", -global_transform.basis.z, global_position)
+
+			if event.is_released():
+				if selectedTool == "Interact":
+					emit_signal("StopAttract_Repulse")
+				mouse_button_held = false  # Reset on release
+#		if event.is_pressed():
+#			if event.get_button_index() == 1:
+#				if canInteract:
+#					if selectedTool=="Select":
+#						SelectParticle()
+#					if selectedTool=="Interact":
+#						InteractWithParticles(true)
+#					canInteract=false
+#				if not canInteract and selectedTool=="Interact":
+#					emit_signal("UpdateAttract_Repulse", -global_transform.basis.z, global_position)
+#			if event.get_button_index()==2:
+#				if canInteract:
+#					if selectedTool=="Interact":
+#						InteractWithParticles(false)
+#					canInteract=false
+#		if event.is_released():
+#			if selectedTool=="Interact":
+#				emit_signal("StopAttract_Repulse")
+#			canInteract=true
+		
 				
 			
 	
@@ -97,6 +139,8 @@ func _physics_process(delta):
 		Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
 	if Input.is_action_just_pressed("menu"):
 		get_tree().change_scene_to_file("res://scenes/menu.tscn")
+	if mouse_button_held and selectedTool == "Interact":
+		emit_signal("UpdateAttract_Repulse", -global_transform.basis.z, global_position)
 	
 
 	

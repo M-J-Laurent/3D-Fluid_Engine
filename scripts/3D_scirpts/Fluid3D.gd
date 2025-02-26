@@ -3,12 +3,13 @@ extends Node3D
 class_name Fluid3D
 
 @export var tool:bool = false
+@export var debug:bool = false
 var Particles:Array[Particle3D] = []
 var Densities:Array[float]=[]
 signal update_density
 signal target_dens
 var selectedParticleIdx=null
-var interactData=[false,true,0,Vector3(0,0,0),100,2]
+var interactData=[false,true,0,Vector3(0,0,0),10,1.5]
 
 var rng := RandomNumberGenerator.new()
 
@@ -63,7 +64,7 @@ var materialType := preload("res://materials/PhysicsWater.tres")
 	
 var mesh_instance_arrows
 var mesh_instance_spheres
-	
+var mesh_instance_debug_arrow
 	
 # Called when the node enters the scene tree for the first time.
 func _ready():
@@ -86,6 +87,8 @@ func _ready():
 	add_child(mesh_instance_arrows)
 	mesh_instance_spheres = MeshInstance3D.new()
 	add_child(mesh_instance_spheres)
+	mesh_instance_debug_arrow = MeshInstance3D.new()
+	add_child(mesh_instance_debug_arrow)
 	print("MeshInstance3D initialized and added as child: ", mesh_instance_spheres)
 	pass 
 
@@ -282,7 +285,8 @@ func _process(delta):
 				_handle_bounds(i, boundary_dim.x, boundary_dim.z, boundary_dim.y, boundary_pos)
 #				delta/=2
 				Particles[i].global_position+= Particles[i].velocity * delta
-				_draw_velocity_arrows()
+				if debug:
+					_draw_velocity_arrows()
 
 
 # interaction functions
@@ -309,64 +313,124 @@ func attract_repulse_particles():
 					
 				else:
 					Particles[i].velocity+=-1*interactData[4]*Particles[i].global_position.direction_to(interactData[3])
-#		visuallizeInteract(interactData[3], interactData[1], smoothing_radius*interactData[5])
-		visuallizeInteract(Vector3(0,0,0), interactData[1], smoothing_radius*interactData[5])
+		visuallizeInteract(interactData[3], interactData[1], smoothing_radius*interactData[5])
 
 	
 func visuallizeInteract(target_position:Vector3, mode:bool, aoe_radius:float):
+	var small_sphere_instance
+	if small_sphere_instance:
+		small_sphere_instance.queue_free()
 	var immediate_mesh_spheres = ImmediateMesh.new()
 	immediate_mesh_spheres.clear_surfaces()
-
-	# Draw small sphere at target position (just a simple point for now)
-	immediate_mesh_spheres.surface_begin(Mesh.PRIMITIVE_POINTS)
-	immediate_mesh_spheres.surface_set_color(Color.BLACK)  # Color for the point
-	immediate_mesh_spheres.surface_add_vertex(target_position)
-	immediate_mesh_spheres.surface_end()
-
-	# Draw AoE sphere using wireframe
-	immediate_mesh_spheres.surface_begin(Mesh.PRIMITIVE_LINES)
+	
 	var color
 	if mode:
-		color=Color(1,0,0,0.5)
+		color=Color(1,0,0,1)
 	else:
-		color=Color(0,0,1,0.5)
-	immediate_mesh_spheres.surface_set_color(color)  # Color for the AoE sphere
-
-	var num_segments = 32
+		color=Color(0,1,1,1)
+	
+	immediate_mesh_spheres.surface_begin(Mesh.PRIMITIVE_LINES)
+	immediate_mesh_spheres.surface_set_color(color)
+	var num_segments = 16
+	var num_rings = 8
 	for i in range(num_segments):
 		var angle1 = (i / float(num_segments)) * TAU
 		var angle2 = ((i + 1) / float(num_segments)) * TAU
+#		print(angle1," : ",angle2)
+		for j in range(num_rings):
+			var ring_angle1 = (j / float(num_rings)) * PI
+			var ring_angle2 = ((j + 1) / float(num_rings)) * PI
+		
+			# XZ Plane (horizontal rings)
+			var point1_xz = Vector3(sin(angle1) * sin(ring_angle1) * aoe_radius, cos(ring_angle1) * aoe_radius, cos(angle1) * sin(ring_angle1) * aoe_radius)
+			var point2_xz = Vector3(sin(angle2) * sin(ring_angle1) * aoe_radius, cos(ring_angle1) * aoe_radius, cos(angle2) * sin(ring_angle1) * aoe_radius)
+			
+			immediate_mesh_spheres.surface_add_vertex(target_position + point1_xz)
+			immediate_mesh_spheres.surface_add_vertex(target_position + point2_xz)
 
-		var point1_xz = Vector3(sin(angle1) * aoe_radius, 0, cos(angle1) * aoe_radius)
-		var point2_xz = Vector3(sin(angle2) * aoe_radius, 0, cos(angle2) * aoe_radius)
+			# XY Plane (vertical rings)
+			var point1_xy = Vector3(sin(angle1) * sin(ring_angle2) * aoe_radius, cos(ring_angle2) * aoe_radius, 0)
+			var point2_xy = Vector3(sin(angle2) * sin(ring_angle2) * aoe_radius, cos(ring_angle2) * aoe_radius, 0)
 
-		immediate_mesh_spheres.surface_add_vertex(target_position + point1_xz)
-		immediate_mesh_spheres.surface_add_vertex(target_position + point2_xz)
+			immediate_mesh_spheres.surface_add_vertex(target_position + point1_xy)
+			immediate_mesh_spheres.surface_add_vertex(target_position + point2_xy)
+
+			# YZ Plane (vertical rings)
+			var point1_yz = Vector3(0, sin(angle1) * sin(ring_angle1) * aoe_radius, cos(angle1) * sin(ring_angle1) * aoe_radius)
+			var point2_yz = Vector3(0, sin(angle2) * sin(ring_angle1) * aoe_radius, cos(angle2) * sin(ring_angle1) * aoe_radius)
+
+			immediate_mesh_spheres.surface_add_vertex(target_position + point1_yz)
+			immediate_mesh_spheres.surface_add_vertex(target_position + point2_yz)
 
 	immediate_mesh_spheres.surface_end()
-	if immediate_mesh_spheres.get_surface_count() > 0:
+	
+	immediate_mesh_spheres.surface_begin(Mesh.PRIMITIVE_LINES)
+	immediate_mesh_spheres.surface_set_color(Color.BLACK)
+	var num_rings2=num_rings/2
+	for i in range(num_segments):
+		var angle1 = (i / float(num_segments)) * TAU
+		var angle2 = ((i + 1) / float(num_segments)) * TAU
+#		print(angle1," : ",angle2)
+		for j in range(num_rings2):
+			var ring_angle1 = (j / float(num_rings2)) * PI
+			var ring_angle2 = ((j + 1) / float(num_rings2)) * PI
+		
+			# XZ Plane (horizontal rings)
+			var point1_xz = Vector3(sin(angle1) * sin(ring_angle1) * aoe_radius, cos(ring_angle1) * aoe_radius, cos(angle1) * sin(ring_angle1) * aoe_radius)
+			var point2_xz = Vector3(sin(angle2) * sin(ring_angle1) * aoe_radius, cos(ring_angle1) * aoe_radius, cos(angle2) * sin(ring_angle1) * aoe_radius)
+			
+			immediate_mesh_spheres.surface_add_vertex(target_position + point1_xz*0.1)
+			immediate_mesh_spheres.surface_add_vertex(target_position + point2_xz*0.1)
+
+			# XY Plane (vertical rings)
+			var point1_xy = Vector3(sin(angle1) * sin(ring_angle2) * aoe_radius, cos(ring_angle2) * aoe_radius, 0)
+			var point2_xy = Vector3(sin(angle2) * sin(ring_angle2) * aoe_radius, cos(ring_angle2) * aoe_radius, 0)
+			
+			immediate_mesh_spheres.surface_add_vertex(target_position + point1_xy*0.1)
+			immediate_mesh_spheres.surface_add_vertex(target_position + point2_xy*0.1)
+
+			# YZ Plane (vertical rings)
+			var point1_yz = Vector3(0, sin(angle1) * sin(ring_angle1) * aoe_radius, cos(angle1) * sin(ring_angle1) * aoe_radius)
+			var point2_yz = Vector3(0, sin(angle2) * sin(ring_angle1) * aoe_radius, cos(angle2) * sin(ring_angle1) * aoe_radius)
+			
+			immediate_mesh_spheres.surface_add_vertex(target_position + point1_yz*0.1)
+			immediate_mesh_spheres.surface_add_vertex(target_position + point2_yz*0.1)
+	immediate_mesh_spheres.surface_end()
+#	print("surface end")
+	if immediate_mesh_spheres.get_surface_count() > 1:
 		# Apply material to the first surface
-		var material = StandardMaterial3D.new()
-		material.albedo_color = color
-		material.transparency=BaseMaterial3D.TRANSPARENCY_ALPHA
-		immediate_mesh_spheres.surface_set_material(0, material)
+		var material0 = StandardMaterial3D.new()
+		material0.albedo_color = color
+		immediate_mesh_spheres.surface_set_material(0, material0)
+		var material1 = StandardMaterial3D.new()
+		material1.albedo_color = color
+		material1.albedo_color = Color.YELLOW
+		immediate_mesh_spheres.surface_set_material(1,material1)
+		
 	# Assign it to a MeshInstance3D
 	mesh_instance_spheres.mesh = immediate_mesh_spheres
 
+func clear_visualization():
+	if mesh_instance_spheres and mesh_instance_spheres.mesh:
+		mesh_instance_spheres.mesh.clear_surfaces()
 
-#	return mesh_instance
 
 func _on_character_body_3d_stop_attract_repulse():
 	interactData[0]=false
+	clear_visualization()
 	pass # Replace with function body.
 
 
-func _on_character_body_3d_start_attract_repulse(mode:bool, lookingAt:Vector3, distanceTo:float, lookingFrom:Vector3):
+func _on_character_body_3d_start_attract_repulse(mode:bool, lookDir:Vector3, distanceTo:float, lookingFrom:Vector3):
 	interactData[0]=true
 	interactData[1]=mode
 	interactData[2]=distanceTo
-	interactData[3]=lookingAt*distanceTo+lookingFrom
-	print(lookingAt,distanceTo,"	",lookingFrom," : ", lookingAt*distanceTo+lookingFrom,)
+	interactData[3]=lookDir*distanceTo+lookingFrom
+	print("hi")
+	attract_repulse_particles()
+#	print(lookDir,distanceTo,"	",lookingFrom," : ", lookDir*distanceTo+lookingFrom)
+#	drawVector(lookDir, lookingFrom, 3)
+#	print("continuing")
 	pass # Replace with function body.
 
 
@@ -384,7 +448,6 @@ func _draw_velocity_arrows():
 	immediate_mesh.clear_surfaces()  # Clear previous frame
 	immediate_mesh.surface_begin(Mesh.PRIMITIVE_LINES)
 	
-	
 	for cur_particle in Particles:
 		var start = cur_particle.global_position
 		var end = start + cur_particle.velocity * arrow_length_multiplier
@@ -400,3 +463,27 @@ func _draw_velocity_arrows():
 		material.albedo_color = Color.RED
 		immediate_mesh.surface_set_material(0, material)
 	mesh_instance_arrows.mesh=immediate_mesh
+	
+func drawVector(vector:Vector3, Position:Vector3, Scale:int):
+	var arrow_length_multiplier = Scale  # Scale velocities for visibility
+	var arrow_color = Color.BLUE       # Arrow color
+	var immediate_mesh = ImmediateMesh.new()
+	
+	immediate_mesh.clear_surfaces()  # Clear previous frame
+	immediate_mesh.surface_begin(Mesh.PRIMITIVE_LINES)
+	
+	
+	var start = Position
+	var end = start + vector * arrow_length_multiplier
+	
+	immediate_mesh.surface_add_vertex(start)
+	immediate_mesh.surface_set_color(arrow_color)
+	immediate_mesh.surface_add_vertex(end)
+	immediate_mesh.surface_set_color(arrow_color)
+	immediate_mesh.surface_end()
+	if immediate_mesh.get_surface_count() > 0:
+		# Apply material to the first surface
+		var material = StandardMaterial3D.new()
+		material.albedo_color = Color.BLUE
+		immediate_mesh.surface_set_material(0, material)
+	mesh_instance_debug_arrow.mesh=immediate_mesh

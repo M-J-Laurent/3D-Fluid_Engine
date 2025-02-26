@@ -8,8 +8,7 @@ var Densities:Array[float]=[]
 signal update_density
 signal target_dens
 var selectedParticleIdx=null
-var interact: bool=false
-var interactData=[]
+var interactData=[false,true,0,Vector3(0,0,0),100,2]
 
 var rng := RandomNumberGenerator.new()
 
@@ -62,7 +61,8 @@ var boundary_pos=Vector3(Vector3(0,0.1,0))
 var fluidType:= preload("res://materials/water.tres")
 var materialType := preload("res://materials/PhysicsWater.tres")
 	
-var mesh_instance
+var mesh_instance_arrows
+var mesh_instance_spheres
 	
 	
 # Called when the node enters the scene tree for the first time.
@@ -82,8 +82,11 @@ func _ready():
 	print((1.8-inacurate_radius)/2)
 	_generate_water(boundary_dim.x, boundary_dim.z, boundary_dim.y, boundary_pos)
 	emit_signal("target_dens",target_density)
-	mesh_instance = MeshInstance3D.new()
-	add_child(mesh_instance)
+	mesh_instance_arrows= MeshInstance3D.new()
+	add_child(mesh_instance_arrows)
+	mesh_instance_spheres = MeshInstance3D.new()
+	add_child(mesh_instance_spheres)
+	print("MeshInstance3D initialized and added as child: ", mesh_instance_spheres)
 	pass 
 
 func _generate_water(l,w,h, _position):
@@ -225,9 +228,9 @@ func _Calculate_Pressure(CurrentParticle:int):
 			var density= Densities[_particle]
 			var sharedPressure= _Shared_Pressure(density, Densities[CurrentParticle])
 			var CurrentPressure= -sharedPressure * direction * slope * mass / density
-			if CurrentPressure.length()>500:
-				print()
-				print(CurrentPressure, " ", distance, " ", -sharedPressure, " ", slope, " ", density)
+#			if CurrentPressure.length()>500:
+#				print()
+#				print(CurrentPressure, " ", distance, " ", -sharedPressure, " ", slope, " ", density)
 			PressureForce+= CurrentPressure
 	return PressureForce
 
@@ -264,9 +267,7 @@ func _process(delta):
 					var vel=pressure_acceleration*delta
 #					print(vel)
 					Particles[i].velocity+= pressure_acceleration * delta
-
-			attract_repulse_particles()
-			const limit =3
+			const limit =2
 			for i in range(len(Particles)):
 				if Particles[i].velocity!=Vector3.ZERO:
 					if sign(Particles[i].velocity.x) == 1: Particles[i].velocity.x=min(Particles[i].velocity.x, limit)
@@ -277,13 +278,14 @@ func _process(delta):
 
 					if sign(Particles[i].velocity.z) == 1: Particles[i].velocity.z=min(Particles[i].velocity.z, limit)
 					else: Particles[i].velocity.z=max(Particles[i].velocity.z, -limit)
+				attract_repulse_particles()
 				_handle_bounds(i, boundary_dim.x, boundary_dim.z, boundary_dim.y, boundary_pos)
 #				delta/=2
 				Particles[i].global_position+= Particles[i].velocity * delta
 				_draw_velocity_arrows()
 
 
-
+# interaction functions
 func get_Particle_array():
 	return Particles
 	
@@ -298,29 +300,82 @@ func get_Particle_Data(index:int):
 	else: return null
 
 func attract_repulse_particles():
-	if interact:
+	if interactData[0]==true:
+#		print("something is happening")
 		for i in range(len(Particles)):
-			if Particles[i].global_position.distance_to(interactData[1]) <= smoothing_radius*5:
-				if interactData[0]==1:
-					Particles[i].velocity+=Particles[i].global_position.direction_to(interactData[1])
+			if Particles[i].global_position.distance_to(interactData[3]) <= smoothing_radius*interactData[5]:
+				if interactData[1]==true:
+					Particles[i].velocity+=interactData[4]*Particles[i].global_position.direction_to(interactData[3])
+					
 				else:
-					Particles[i].velocity+=-1*Particles[i].global_position.direction_to(interactData[1])
+					Particles[i].velocity+=-1*interactData[4]*Particles[i].global_position.direction_to(interactData[3])
+#		visuallizeInteract(interactData[3], interactData[1], smoothing_radius*interactData[5])
+		visuallizeInteract(Vector3(0,0,0), interactData[1], smoothing_radius*interactData[5])
 
+	
+func visuallizeInteract(target_position:Vector3, mode:bool, aoe_radius:float):
+	var immediate_mesh_spheres = ImmediateMesh.new()
+	immediate_mesh_spheres.clear_surfaces()
+
+	# Draw small sphere at target position (just a simple point for now)
+	immediate_mesh_spheres.surface_begin(Mesh.PRIMITIVE_POINTS)
+	immediate_mesh_spheres.surface_set_color(Color.BLACK)  # Color for the point
+	immediate_mesh_spheres.surface_add_vertex(target_position)
+	immediate_mesh_spheres.surface_end()
+
+	# Draw AoE sphere using wireframe
+	immediate_mesh_spheres.surface_begin(Mesh.PRIMITIVE_LINES)
+	var color
+	if mode:
+		color=Color(1,0,0,0.5)
+	else:
+		color=Color(0,0,1,0.5)
+	immediate_mesh_spheres.surface_set_color(color)  # Color for the AoE sphere
+
+	var num_segments = 32
+	for i in range(num_segments):
+		var angle1 = (i / float(num_segments)) * TAU
+		var angle2 = ((i + 1) / float(num_segments)) * TAU
+
+		var point1_xz = Vector3(sin(angle1) * aoe_radius, 0, cos(angle1) * aoe_radius)
+		var point2_xz = Vector3(sin(angle2) * aoe_radius, 0, cos(angle2) * aoe_radius)
+
+		immediate_mesh_spheres.surface_add_vertex(target_position + point1_xz)
+		immediate_mesh_spheres.surface_add_vertex(target_position + point2_xz)
+
+	immediate_mesh_spheres.surface_end()
+	if immediate_mesh_spheres.get_surface_count() > 0:
+		# Apply material to the first surface
+		var material = StandardMaterial3D.new()
+		material.albedo_color = color
+		material.transparency=BaseMaterial3D.TRANSPARENCY_ALPHA
+		immediate_mesh_spheres.surface_set_material(0, material)
+	# Assign it to a MeshInstance3D
+	mesh_instance_spheres.mesh = immediate_mesh_spheres
+
+
+#	return mesh_instance
 
 func _on_character_body_3d_stop_attract_repulse():
-	interact=false
+	interactData[0]=false
 	pass # Replace with function body.
 
 
-func _on_character_body_3d_start_attract_repulse(mode, centerOfCircle):
-	interactData=[]
-	interact=true
-	interactData.append(mode)
-	interactData.append(centerOfCircle)
+func _on_character_body_3d_start_attract_repulse(mode:bool, lookingAt:Vector3, distanceTo:float, lookingFrom:Vector3):
+	interactData[0]=true
+	interactData[1]=mode
+	interactData[2]=distanceTo
+	interactData[3]=lookingAt*distanceTo+lookingFrom
+	print(lookingAt,distanceTo,"	",lookingFrom," : ", lookingAt*distanceTo+lookingFrom,)
 	pass # Replace with function body.
 
+
+
+func _on_character_body_3d_update_attract_repulse(lookingAt:Vector3, lookingFrom:Vector3):
+	interactData[3]=lookingAt*interactData[2]+lookingFrom
+	pass # Replace with function body.
+	
 #debug functions
-
 func _draw_velocity_arrows():
 	var arrow_length_multiplier = 0.1  # Scale velocities for visibility
 	var arrow_color = Color.RED       # Arrow color
@@ -344,5 +399,4 @@ func _draw_velocity_arrows():
 		var material = StandardMaterial3D.new()
 		material.albedo_color = Color.RED
 		immediate_mesh.surface_set_material(0, material)
-	mesh_instance.mesh=immediate_mesh
-
+	mesh_instance_arrows.mesh=immediate_mesh

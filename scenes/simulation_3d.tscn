@@ -548,6 +548,9 @@ color = Color(1, 0, 0, 1)
 
 [node name="Node" type="Node" parent="."]
 
+[connection signal="StartAttract_Repulse" from="SubViewportContainer/SubViewport/Simulation3D/CharacterBody3D" to="SubViewportContainer/SubViewport/Simulation3D/Fluid3D" method="_on_character_body_3d_start_attract_repulse"]
+[connection signal="StopAttract_Repulse" from="SubViewportContainer/SubViewport/Simulation3D/CharacterBody3D" to="SubViewportContainer/SubViewport/Simulation3D/Fluid3D" method="_on_character_body_3d_stop_attract_repulse"]
+[connection signal="UpdateAttract_Repulse" from="SubViewportContainer/SubViewport/Simulation3D/CharacterBody3D" to="SubViewportContainer/SubViewport/Simulation3D/Fluid3D" method="_on_character_body_3d_update_attract_repulse"]
 [connection signal="selectParticle" from="SubViewportContainer/SubViewport/Simulation3D/CharacterBody3D" to="PanelContainer/VBoxContainer/ParticleStatsContainer" method="_on_character_body_3d_select_particle"]
 [connection signal="update_density" from="SubViewportContainer/SubViewport/Simulation3D/Fluid3D" to="PanelContainer/VBoxContainer/MarginContainer3/HBoxContainer2/DensityValue" method="_on_fluid_3d_update_density"]
 [connection signal="updateTool" from="PanelContainer/VBoxContainer/ToolMarginContainer" to="SubViewportContainer/SubViewport/Simulation3D/CharacterBody3D" method="_on_tool_margin_container_update_tool"]

@@ -1,4 +1,4 @@
-[gd_scene load_steps=19 format=3 uid="uid://6aagd2lxfjof"]
+[gd_scene load_steps=20 format=3 uid="uid://6aagd2lxfjof"]
 
 [ext_resource type="Script" path="res://scripts/3D_scirpts/CharacterBody3D.gd" id="1_tpwg3"]
 [ext_resource type="Script" path="res://scripts/3D_scirpts/Camera3D.gd" id="2_cwe7p"]
@@ -8,6 +8,7 @@
 [ext_resource type="Material" uid="uid://cgwiaw23c4gp3" path="res://materials/BorderMaterial.tres" id="4_rfdn5"]
 [ext_resource type="Script" path="res://scenes/DensityValue.gd" id="5_53s88"]
 [ext_resource type="Script" path="res://scripts/3D_scirpts/Fluid3D.gd" id="5_i0cf2"]
+[ext_resource type="Script" path="res://scripts/3D_scirpts/HashedFluid3D.gd" id="6_b2dsm"]
 [ext_resource type="Script" path="res://scenes/ParticleStatsContainer.gd" id="9_41mmx"]
 [ext_resource type="Script" path="res://scenes/Crosshair.gd" id="9_ydcvk"]
 
@@ -230,6 +231,16 @@ operation = 2
 size = Vector3(4.6, 1.8, 4.6)
 material = ExtResource("4_rfdn5")
 
+[node name="@CSGBox3D@18808" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border"]
+size = Vector3(5, 2, 5)
+material = ExtResource("4_rfdn5")
+
+[node name="@CSGBox3D@18809" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border/@CSGBox3D@18808"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 0)
+operation = 2
+size = Vector3(4.6, 1.8, 4.6)
+material = ExtResource("4_rfdn5")
+
 [node name="@CSGBox3D@19100" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border"]
 size = Vector3(5, 2, 5)
 material = ExtResource("4_rfdn5")
@@ -243,7 +254,9 @@ material = ExtResource("4_rfdn5")
 [node name="Fluid3D" type="Node3D" parent="SubViewportContainer/SubViewport/Simulation3D"]
 unique_name_in_owner = true
 script = ExtResource("5_i0cf2")
-debug = null
+
+[node name="HashedFluid3D" type="Node3D" parent="SubViewportContainer/SubViewport/Simulation3D"]
+script = ExtResource("6_b2dsm")
 
 [node name="PanelContainer" type="PanelContainer" parent="."]
 layout_mode = 1

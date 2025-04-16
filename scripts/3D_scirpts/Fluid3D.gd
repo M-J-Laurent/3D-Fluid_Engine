@@ -6,6 +6,8 @@ class_name Fluid3D
 @export var debug:bool = false
 var Particles:Array[Particle3D] = []
 var Densities:Array[float]=[]
+var num_of_particles:int=0
+
 signal update_density
 signal target_dens
 var selectedParticleIdx=null
@@ -66,6 +68,7 @@ var mesh_instance_arrows
 var mesh_instance_spheres
 var mesh_instance_debug_arrow
 	
+
 # Called when the node enters the scene tree for the first time.
 func _ready():
 	print(molecules_per_CubicMeter_accuratepart)
@@ -89,32 +92,21 @@ func _ready():
 	add_child(mesh_instance_spheres)
 	mesh_instance_debug_arrow = MeshInstance3D.new()
 	add_child(mesh_instance_debug_arrow)
-	print("MeshInstance3D initialized and added as child: ", mesh_instance_spheres)
+#	print("MeshInstance3D initialized and added as child: ", mesh_instance_spheres)
 	pass 
 
 func _generate_water(l,w,h, _position):
-	var volume:int = l * w * h/20
-	var num_of_particles:int= volume * inacurate_molecules_per_CubicMeter
+	var volume:int = (l * w * h)/20
+	num_of_particles= volume * inacurate_molecules_per_CubicMeter
 	print(num_of_particles)
 	num_of_particles = 100
-	var edge = Vector3(_position.x + (l * 0.5) - inacurate_radius, _position.y + (h * 0.5) - inacurate_radius, _position.z + (w * 0.5) - inacurate_radius)
-	
-#	for i in range(num_of_particles):
-#		Particles.append(particle.create(edge.x - ((i % num_of_particles) * inacurate_space_between_molecules),edge.y, edge.z - ((i % num_of_particles) * inacurate_space_between_molecules), inacurate_radius, fluidType, materialType))
-#		add_child(Particles[i])
-#	print(get_tree())
+	var edge = Vector3(_position.x+(l*0.5), _position.y+(h*0.5), _position.z+(w*0.5))
 	for i in range(num_of_particles):
-#		await get_tree().create_timer(0.01).timeout
 		var Fowner = get_tree().edited_scene_root
-#		print(get_tree().edited_scene_root)
-#		var curparticle=Particle3D.new()
-#		curparticle.owner = get_tree().edited_scene_root
-#		Particles.append(curparticle.create(edge.x - rng.randf_range(0,l-(2*inacurate_radius)), edge.y - rng.randf_range(0,h-(2*inacurate_radius)), edge.z - rng.randf_range(0,w-(2*inacurate_radius)), inacurate_radius, fluidType, boundary_dim, boundary_pos, dampMultiplier, Fowner))
-		Particles.append(Particle3D.create1(edge.x - rng.randf_range(0,l-(2*inacurate_radius)), edge.y - rng.randf_range(0,h-(2*inacurate_radius)), edge.z - rng.randf_range(0,w-(2*inacurate_radius)), inacurate_radius, fluidType, boundary_dim, boundary_pos, dampMultiplier, Fowner))
+		Particles.append(Particle3D.create1(edge.x - rng.randf_range(inacurate_radius,l-inacurate_radius), edge.y - rng.randf_range(inacurate_radius,h-inacurate_radius), edge.z - rng.randf_range(inacurate_radius,w-inacurate_radius), inacurate_radius, fluidType, boundary_dim, boundary_pos, dampMultiplier, Fowner))
 		Particles[i].owner = Fowner
-#		print(Fowner, " ", get_tree().edited_scene_root)
 		add_child(Particles[i])
-#		Particles[i].owner = get_tree().edited_scene_root
+
 		
 		
 
@@ -124,29 +116,27 @@ func _handle_bounds(particle_idx, l, w, h, _position):
 	if relative_edge_Pposition.x >= l*0.5:
 		Particles[particle_idx].velocity.x *= -dampMultiplier
 		Particles[particle_idx].global_position.x = sign(relative_Pposition.x)*_position.x + sign(relative_Pposition.x)*(0.5 * l) - sign(relative_Pposition.x)*inacurate_radius
-#		if Particles[particle_idx].velocity.x ==0:
-#			if relative_Pposition.x >= l*0.5: Particles[particle_idx].velocity.x=-0.1
-#			elif relative_Pposition.x <= -l*0.5: Particles[particle_idx].velocity.x=0.1
+		if Particles[particle_idx].velocity.x ==0:
+			if relative_Pposition.x >= l*0.5: Particles[particle_idx].velocity.x=-0.1
+			elif relative_Pposition.x <= -l*0.5: Particles[particle_idx].velocity.x=0.1
 	
 	if relative_edge_Pposition.y >= h*0.5:
 		Particles[particle_idx].velocity.y *= -dampMultiplier
 		Particles[particle_idx].global_position.y = sign(relative_Pposition.y)*_position.y + sign(relative_Pposition.y)*(0.5 * h) - 2*sign(relative_Pposition.y)*inacurate_radius
-#		if Particles[particle_idx].velocity.y ==0:
-#			if relative_Pposition.y >= h*0.5: Particles[particle_idx].velocity.y=-0.1
-#			elif relative_Pposition.y <= -h*0.5: Particles[particle_idx].velocity.y=0.1
+		if Particles[particle_idx].velocity.y ==0:
+			if relative_Pposition.y >= h*0.5: Particles[particle_idx].velocity.y=-0.1
+			elif relative_Pposition.y <= -h*0.5: Particles[particle_idx].velocity.y=0.1
 	
 	if relative_edge_Pposition.z >= w*0.5:
 		Particles[particle_idx].velocity.z *= -dampMultiplier
 		Particles[particle_idx].global_position.z = sign(relative_Pposition.z)*_position.z + sign(relative_Pposition.z)*(0.5 * w) - sign(relative_Pposition.z)*inacurate_radius
-#		if Particles[particle_idx].velocity.z ==0:
-#			if relative_Pposition.z >= w*0.5: Particles[particle_idx].velocity.z=-0.1
-#			elif relative_Pposition.z <= -w*0.5: Particles[particle_idx].velocity.z=0.1
+		if Particles[particle_idx].velocity.z ==0:
+			if relative_Pposition.z >= w*0.5: Particles[particle_idx].velocity.z=-0.1
+			elif relative_Pposition.z <= -w*0.5: Particles[particle_idx].velocity.z=0.1
 	var topEdge= Vector3(_position.x+(l*0.5)-inacurate_radius, _position.y+(h*0.5)-inacurate_radius, _position.z+(w*0.5)-inacurate_radius)
 	var bottomEdge= Vector3(_position.x-(l*0.5)+inacurate_radius, _position.y-(h*0.5)+inacurate_radius, _position.z-(w*0.5)+inacurate_radius)
 #	Particles[particle_idx].global_position=clamp(Particles[particle_idx].global_position,bottomEdge,topEdge)
 	
-
-
 
 func _smoothing_function(radius:float, distance:float):
 	distance/=radius
@@ -184,6 +174,7 @@ func _Calculate_Density(CurrentParticle:int):
 			var influence:float = _smoothing_function2(smoothing_radius, distance)
 			density+= mass*influence
 	return density
+
 
 func _Desnity_to_Pressure(density:float):
 	var Density_error= (density-target_density)/target_density
@@ -438,7 +429,55 @@ func _on_character_body_3d_start_attract_repulse(mode:bool, lookDir:Vector3, dis
 func _on_character_body_3d_update_attract_repulse(lookingAt:Vector3, lookingFrom:Vector3):
 	interactData[3]=lookingAt*interactData[2]+lookingFrom
 	pass # Replace with function body.
+
+
+
+func Find_And_Select_Particle():
+	var dirTo= global_transform.basis.z
+	var closest_particleIDX=null
+	for i in len(Particles):
+		var dirFrom=Particles[i].global_position.direction_to(global_position)
+		var distance=Particles[i].global_position.distance_to(global_position)
+		var error = 0.3/distance
+		if closest_particleIDX:
+			if ((dirFrom)-dirTo).length() < error and distance < Particles[closest_particleIDX].global_position.distance_to(global_position):
+				closest_particleIDX=i
+		else:
+			if ((dirFrom)-dirTo).length()<error:
+				closest_particleIDX=i
+	if closest_particleIDX:
+		selectParticle(closest_particleIDX)
+	else:
+		selectParticle(-1)
+	return Particles[closest_particleIDX]
 	
+func selectParticle(IDX:int):
+	Particles[IDX].select()
+
+func Find_Interact_Point(mode, lookDirection:Vector3, lookFromPos:Vector3):
+	var closest_particle=null
+	for i in len(Particles):
+		var dirFrom=Particles[i].global_position.direction_to(lookFromPos)
+		var distance=Particles[i].global_position.distance_to(lookFromPos)
+		var error = 0.3/distance
+		if closest_particle:
+			if ((dirFrom)-lookDirection).length() < error and distance < Particles[closest_particle].global_position.distance_to(lookFromPos):
+				closest_particle=i
+		else:
+			if ((dirFrom)-lookDirection).length()<error:
+				closest_particle=i
+	if closest_particle:
+		var distanceToInteract = Particles[closest_particle].global_position.distance_to(lookFromPos)
+		Attract_Repulse(mode, -lookDirection,distanceToInteract, lookFromPos)
+
+func Attract_Repulse(mode:bool, lookDir:Vector3, distanceTo:float, lookingFrom:Vector3):
+	interactData[0]=true
+	interactData[1]=mode
+	interactData[2]=distanceTo
+	interactData[3]=lookDir*distanceTo+lookingFrom
+	attract_repulse_particles()
+	pass # Replace with function body.
+
 #debug functions
 func _draw_velocity_arrows():
 	var arrow_length_multiplier = 0.1  # Scale velocities for visibility

@@ -8,9 +8,10 @@ var body = MeshInstance2D.new()
 var gravConstant := 9.8
 var velocity := Vector2.ZERO
 var radius:float
-var boundary:Vector2
-var boundPosition:Vector2
-var dampMultiplier:float
+var select=false
+#var boundary:Vector2
+#var boundPosition:Vector2
+#var dampMultiplier:float
 
 
 func _ready():
@@ -23,23 +24,23 @@ func _process(delta):
 #	global_position+= velocity * delta
 	
 	pass
-
-func _handle_bounds(l, w, _position):
-	var relative_Pposition = abs(global_position - _position)
-#	print()
-	if relative_Pposition.x >= (l)/2-radius and relative_Pposition.x <= ((l)/2-radius)+0.01:
-		velocity.x *= -1 * dampMultiplier
-	if relative_Pposition.y >= (w)/2-radius:
-		velocity.y *= -1 * dampMultiplier
+#
+#func _handle_bounds(l, w, _position):
+#	var relative_Pposition = abs(global_position - _position)
+##	print()
+#	if relative_Pposition.x >= (l)/2-radius and relative_Pposition.x <= ((l)/2-radius)+0.01:
+#		velocity.x *= -1 * dampMultiplier
+#	if relative_Pposition.y >= (w)/2-radius:
+#		velocity.y *= -1 * dampMultiplier
 
 
 static func create1(x:float,y:float, rad:float, fluidtype, bounds:Vector2, bound_position:Vector2, damp_multiplier:float, Fowner):
 	var instance = Particle2D.new() 
 	instance.owner= Fowner
 	instance.position =  Vector2(x,y)
-	instance.boundary=bounds
-	instance.boundPosition=bound_position
-	instance.dampMultiplier=damp_multiplier
+#	instance.boundary=bounds
+#	instance.boundPosition=bound_position
+#	instance.dampMultiplier=damp_multiplier
 	instance.radius=rad
 	
 #	instance.add_child(instance.colision)
@@ -59,12 +60,12 @@ static func create1(x:float,y:float, rad:float, fluidtype, bounds:Vector2, bound
 #	instance.colision.shape = shape
 	return instance
 	
-func create(x:float,y:float, rad:float, fluidtype, bounds:Vector2, bound_position:Vector2, damp_multiplier:float, Fowner):
-	global_position =  Vector2(x,y)
-	boundary=bounds
-	boundPosition=bound_position
-	dampMultiplier=damp_multiplier
-	radius=rad
+static func create(x:float,y:float, rad:float, fluidtype, Fowner):
+	var instance = Particle2D.new() 
+	instance.owner= Fowner
+	instance.global_position =  Vector2(x,y)
+	instance.radius=rad
+	
 #	instance.add_child(instance.colision)
 	
 	
@@ -76,7 +77,8 @@ func create(x:float,y:float, rad:float, fluidtype, bounds:Vector2, bound_positio
 #	var shape = SphereShape3D.new()
 #	shape.radius=rad
 
-	body.mesh= mesh
-#	print(get_tree(), owner)
-	add_child(body)
-	body.owner = Fowner
+	instance.body.mesh= mesh
+	instance.add_child(instance.body)
+	instance.body.owner = Fowner
+#	instance.colision.shape = shape
+	return instance

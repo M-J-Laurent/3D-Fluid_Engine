@@ -16,6 +16,8 @@ var canInteract=true
 var mouse_button_held=true
 @onready var crosshair=%Crosshair
 @onready var Fluid= %Fluid3D
+@onready var selectLabels=%selectedParticleLabels
+#@onready var Fluid= %HashedFluid3D
 
 
 
@@ -27,44 +29,50 @@ func _ready():
 	Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
 	pass
 	
-	
-func SelectParticle():
-	var particles:Array[Particle3D]= Fluid.get_Particle_array()
-	var dirTo= global_transform.basis.z
-	var closest_particle=null
-	for i in len(particles):
-		var dirFrom=particles[i].global_position.direction_to(global_position)
-		var distance=particles[i].global_position.distance_to(global_position)
-		var error = 0.3/distance
-		if closest_particle:
-			if ((dirFrom)-dirTo).length() < error and distance < particles[closest_particle].global_position.distance_to(global_position):
-				closest_particle=i
-		else:
-			if ((dirFrom)-dirTo).length()<error:
-				closest_particle=i
-	if closest_particle:
-		emit_signal("selectParticle", closest_particle)
-	else:
-		emit_signal("selectParticle", -1)
 
+
+#func SelectParticle():
+#	var particles:Array[Particle3D]= Fluid.get_Particle_array()
+#	var dirTo= global_transform.basis.z
+#	var closest_particle=null
+#	for i in len(particles):
+#		var dirFrom=particles[i].global_position.direction_to(global_position)
+#		var distance=particles[i].global_position.distance_to(global_position)
+#		var error = 0.3/distance
+#		if closest_particle:
+#			if ((dirFrom)-dirTo).length() < error and distance < particles[closest_particle].global_position.distance_to(global_position):
+#				closest_particle=i
+#		else:
+#			if ((dirFrom)-dirTo).length()<error:
+#				closest_particle=i
+#	if closest_particle:
+#		emit_signal("selectParticle", closest_particle)
+#	else:
+#		emit_signal("selectParticle", -1)
+func SelectParticle():
+	var SelectedParticle:Particle3D=Fluid.Find_And_Select_Particle(global_transform.basis.z, global_position)
+	selectLabels.attready
 func InteractWithParticles(mode:bool):
-	var particles:Array[Particle3D]= Fluid.get_Particle_array()
-	var dirTo= global_transform.basis.z
-	var closest_particle=null
-	for i in len(particles):
-		var dirFrom=particles[i].global_position.direction_to(global_position)
-		var distance=particles[i].global_position.distance_to(global_position)
-		var error = 0.3/distance
-		if closest_particle:
-			if ((dirFrom)-dirTo).length() < error and distance < particles[closest_particle].global_position.distance_to(global_position):
-				closest_particle=i
-		else:
-			if ((dirFrom)-dirTo).length()<error:
-				closest_particle=i
-	if closest_particle:
-		distanceToInteract = particles[closest_particle].global_position.distance_to(global_position)
-		emit_signal("StartAttract_Repulse",mode, -dirTo,distanceToInteract, global_position)
-	
+	Fluid.Find_Interact_Point(global_transform.basis.z, global_position)
+
+#func InteractWithParticles(mode:bool):
+#	var particles:Array[Particle3D]= Fluid.get_Particle_array()
+#	var dirTo= global_transform.basis.z
+#	var closest_particle=null
+#	for i in len(particles):
+#		var dirFrom=particles[i].global_position.direction_to(global_position)
+#		var distance=particles[i].global_position.distance_to(global_position)
+#		var error = 0.3/distance
+#		if closest_particle:
+#			if ((dirFrom)-dirTo).length() < error and distance < particles[closest_particle].global_position.distance_to(global_position):
+#				closest_particle=i
+#		else:
+#			if ((dirFrom)-dirTo).length()<error:
+#				closest_particle=i
+#	if closest_particle:
+#		distanceToInteract = particles[closest_particle].global_position.distance_to(global_position)
+#		emit_signal("StartAttract_Repulse",mode, -dirTo,distanceToInteract, global_position)
+#
 func _unhandled_input(event):
 	if event is InputEventMouseMotion and mouseControlsCamera:
 		rotation_degrees.x -= event.relative.y * mouse_sense

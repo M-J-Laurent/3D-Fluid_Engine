@@ -1,0 +1,16 @@
+[gd_scene load_steps=3 format=3 uid="uid://ckqp4k2juasgq"]
+
+[ext_resource type="Script" path="res://testHash.gd" id="1_3pu8u"]
+
+[sub_resource type="QuadMesh" id="QuadMesh_2wbge"]
+
+[node name="Node2D" type="Node2D"]
+position = Vector2(960, 540)
+script = ExtResource("1_3pu8u")
+
+[node name="MeshInstance2D" type="MeshInstance2D" parent="."]
+visible = false
+scale = Vector2(1920, 1080)
+mesh = SubResource("QuadMesh_2wbge")
+
+[node name="Camera2D" type="Camera2D" parent="."]

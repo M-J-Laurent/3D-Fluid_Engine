@@ -34,6 +34,9 @@ func HashPosition(Position:Vector2):
 
 # Called when the node enters the scene tree for the first time.
 func _ready():
+	
+	var test=[[1,2],[3,4,5]]
+	print(test.size())
 	var edge=Vector2(-1920/2,-1080/2)
 	var l=1920
 	var w=1080

@@ -4,22 +4,20 @@ class_name Fluid3D
 
 @export var tool:bool = false
 @export var debug:bool = false
-var Particles:Array[Particle3D] = []
-var Densities:Array[float]=[]
+var Particles=[]
+var allParticles:Array[Particle3D]=[]
 var num_of_particles:int=0
 
-signal update_density
-signal target_dens
-var selectedParticleIdx=null
+var selectedParticleIDX:int=-1
 var interactData=[false,true,0,Vector3(0,0,0),10,1.5]
 
 var rng := RandomNumberGenerator.new()
 
 var dampMultiplier:float = 0.9
-var target_density:float = 1
+var target_density:float = 0.9
 var pressureMultiplier:float = 10
 var target_viscosity:float = 25
-var smoothing_rad_mult:float = 3
+var smoothing_rad_mult:float = 4
 var averagedDensity:float = 0
 var num_avgs:int=0
 
@@ -67,7 +65,60 @@ var materialType := preload("res://materials/PhysicsWater.tres")
 var mesh_instance_arrows
 var mesh_instance_spheres
 var mesh_instance_debug_arrow
+
+var EffectiveGridPositions=[
+#slice left slice: -y axis
+							Vector3(smoothing_radius,-smoothing_radius,smoothing_radius), Vector3(0,-smoothing_radius,smoothing_radius), Vector3(-smoothing_radius,-smoothing_radius,smoothing_radius),
+							Vector3(smoothing_radius,-smoothing_radius,0),                Vector3(0,-smoothing_radius,0),                Vector3(-smoothing_radius,-smoothing_radius,0),
+							Vector3(smoothing_radius,-smoothing_radius,-smoothing_radius), Vector3(0,-smoothing_radius,-smoothing_radius), Vector3(-smoothing_radius,-smoothing_radius,-smoothing_radius),
+#slice middle: on xz plane
+							Vector3(smoothing_radius,0,smoothing_radius),                  Vector3(0,0,smoothing_radius),                 Vector3(-smoothing_radius,0,smoothing_radius),
+							Vector3(smoothing_radius,0,0),                                 Vector3(0,0,0),                                Vector3(-smoothing_radius,0,0),
+							Vector3(smoothing_radius,0,-smoothing_radius),                  Vector3(0,0,-smoothing_radius),                 Vector3(-smoothing_radius,0,-smoothing_radius),
+#slice right: +y axis		
+							Vector3(smoothing_radius,smoothing_radius,smoothing_radius),   Vector3(0,smoothing_radius,smoothing_radius),  Vector3(-smoothing_radius,smoothing_radius,smoothing_radius),
+							Vector3(smoothing_radius,smoothing_radius,0),                  Vector3(0,smoothing_radius,0),                 Vector3(-smoothing_radius,smoothing_radius,0),
+							Vector3(smoothing_radius,smoothing_radius,-smoothing_radius),   Vector3(0,smoothing_radius,-smoothing_radius),  Vector3(-smoothing_radius,smoothing_radius,-smoothing_radius)
+							]
 	
+	
+	
+func HashPosition(Position:Vector3):
+	var mod=-1;
+	var CellX:int=abs(int(Position.x/smoothing_radius))
+	var CellY:int=abs(int(Position.y/smoothing_radius))
+	var CellZ:int=abs(int(Position.z/smoothing_radius))
+	if Position.x<0 and Position.y<0 and Position.z<0:
+		mod=7
+	if Position.x<0 and Position.y<0:
+		mod=6
+	if Position.x<0 and Position.z<0:
+		mod=5
+	if Position.y<0 and Position.z<0:
+		mod=4
+	elif Position.x<0:
+		mod=3
+	elif Position.y<0:
+		mod=2
+	elif Position.z<0:
+		mod=1
+	else:
+		mod=0
+	CellX=(CellX*8)
+	CellY=(CellY*8)
+	CellZ=(CellZ*8)
+	var HashValue=(((CellX*9737333)+(CellY*32479)+(CellZ*481899))%(8*num_of_particles))+mod
+	return HashValue
+	
+func reHash():
+	Particles.clear()
+	for _particle in allParticles:
+		var currentHash=HashPosition(_particle.global_position)
+		if currentHash>=Particles.size():
+			for grid in range(Particles.size()-1,currentHash+1):
+				Particles.append([])
+		Particles[currentHash].append(_particle)
+
 
 # Called when the node enters the scene tree for the first time.
 func _ready():
@@ -80,12 +131,11 @@ func _ready():
 	print(inacurate_CubicMeter_per_molecule)
 	print(pow(inacurate_CubicMeter_per_molecule,-1))
 	print(inacurate_radius)
-	print(smoothing_radius)
+	print("smoothing radius ",smoothing_radius)
 	
 	print()
 	print((1.8-inacurate_radius)/2)
 	_generate_water(boundary_dim.x, boundary_dim.z, boundary_dim.y, boundary_pos)
-	emit_signal("target_dens",target_density)
 	mesh_instance_arrows= MeshInstance3D.new()
 	add_child(mesh_instance_arrows)
 	mesh_instance_spheres = MeshInstance3D.new()
@@ -96,43 +146,52 @@ func _ready():
 	pass 
 
 func _generate_water(l,w,h, _position):
-	var volume:int = (l * w * h)/20
+	var volume:int = (l * w * h)/6
 	num_of_particles= volume * inacurate_molecules_per_CubicMeter
 	print(num_of_particles)
-	num_of_particles = 100
+#	num_of_particles = 100
+	var Fowner = get_tree().edited_scene_root
 	var edge = Vector3(_position.x+(l*0.5), _position.y+(h*0.5), _position.z+(w*0.5))
 	for i in range(num_of_particles):
-		var Fowner = get_tree().edited_scene_root
-		Particles.append(Particle3D.create1(edge.x - rng.randf_range(inacurate_radius,l-inacurate_radius), edge.y - rng.randf_range(inacurate_radius,h-inacurate_radius), edge.z - rng.randf_range(inacurate_radius,w-inacurate_radius), inacurate_radius, fluidType, boundary_dim, boundary_pos, dampMultiplier, Fowner))
-		Particles[i].owner = Fowner
-		add_child(Particles[i])
-
+		var currentPosition=Vector3(edge.x-rng.randf_range(inacurate_radius,l-(inacurate_radius)),
+									edge.y - rng.randf_range(inacurate_radius,h-(inacurate_radius)), 
+									edge.z-rng.randf_range(inacurate_radius,w-(inacurate_radius)))
+#		print(currentPosition)
+		var currentHash=HashPosition(currentPosition)
+		if currentHash>=Particles.size():
+			for grid in range(Particles.size()-1,currentHash+1):
+				Particles.append([])
+		var cur_particle=Particle3D.create(currentPosition, inacurate_radius, fluidType, boundary_dim, boundary_pos, dampMultiplier, Fowner, i)
+		allParticles.append(cur_particle)
+		Particles[currentHash].append(cur_particle)
+		allParticles[i].owner = Fowner
+		add_child(cur_particle)
 		
 		
 
-func _handle_bounds(particle_idx, l, w, h, _position):
-	var relative_edge_Pposition = abs(Particles[particle_idx].global_position - _position) + Vector3(inacurate_radius, inacurate_radius, inacurate_radius)
-	var relative_Pposition=Particles[particle_idx].global_position - _position
+func handle_bounds(grid, particle_idx, l, w, h, _position):
+	var relative_edge_Pposition = abs(Particles[grid][particle_idx].global_position - _position) + Vector3(inacurate_radius, inacurate_radius, inacurate_radius)
+	var relative_Pposition=Particles[grid][particle_idx].global_position - _position
 	if relative_edge_Pposition.x >= l*0.5:
-		Particles[particle_idx].velocity.x *= -dampMultiplier
-		Particles[particle_idx].global_position.x = sign(relative_Pposition.x)*_position.x + sign(relative_Pposition.x)*(0.5 * l) - sign(relative_Pposition.x)*inacurate_radius
-		if Particles[particle_idx].velocity.x ==0:
-			if relative_Pposition.x >= l*0.5: Particles[particle_idx].velocity.x=-0.1
-			elif relative_Pposition.x <= -l*0.5: Particles[particle_idx].velocity.x=0.1
+		Particles[grid][particle_idx].velocity.x *= -dampMultiplier
+		Particles[grid][particle_idx].global_position.x = sign(relative_Pposition.x)*_position.x + sign(relative_Pposition.x)*(0.5 * l) - sign(relative_Pposition.x)*inacurate_radius
+		if Particles[grid][particle_idx].velocity.x ==0:
+			if relative_Pposition.x >= l*0.5: Particles[grid][particle_idx].velocity.x=-0.1
+			elif relative_Pposition.x <= -l*0.5: Particles[grid][particle_idx].velocity.x=0.1
 	
 	if relative_edge_Pposition.y >= h*0.5:
-		Particles[particle_idx].velocity.y *= -dampMultiplier
-		Particles[particle_idx].global_position.y = sign(relative_Pposition.y)*_position.y + sign(relative_Pposition.y)*(0.5 * h) - 2*sign(relative_Pposition.y)*inacurate_radius
-		if Particles[particle_idx].velocity.y ==0:
-			if relative_Pposition.y >= h*0.5: Particles[particle_idx].velocity.y=-0.1
-			elif relative_Pposition.y <= -h*0.5: Particles[particle_idx].velocity.y=0.1
+		Particles[grid][particle_idx].velocity.y *= -dampMultiplier
+		Particles[grid][particle_idx].global_position.y = sign(relative_Pposition.y)*_position.y + sign(relative_Pposition.y)*(0.5 * h) - 2*sign(relative_Pposition.y)*inacurate_radius
+		if Particles[grid][particle_idx].velocity.y ==0:
+			if relative_Pposition.y >= h*0.5: Particles[grid][particle_idx].velocity.y=-0.1
+			elif relative_Pposition.y <= -h*0.5: Particles[grid][particle_idx].velocity.y=0.1
 	
 	if relative_edge_Pposition.z >= w*0.5:
-		Particles[particle_idx].velocity.z *= -dampMultiplier
-		Particles[particle_idx].global_position.z = sign(relative_Pposition.z)*_position.z + sign(relative_Pposition.z)*(0.5 * w) - sign(relative_Pposition.z)*inacurate_radius
-		if Particles[particle_idx].velocity.z ==0:
-			if relative_Pposition.z >= w*0.5: Particles[particle_idx].velocity.z=-0.1
-			elif relative_Pposition.z <= -w*0.5: Particles[particle_idx].velocity.z=0.1
+		Particles[grid][particle_idx].velocity.z *= -dampMultiplier
+		Particles[grid][particle_idx].global_position.z = sign(relative_Pposition.z)*_position.z + sign(relative_Pposition.z)*(0.5 * w) - sign(relative_Pposition.z)*inacurate_radius
+		if Particles[grid][particle_idx].velocity.z ==0:
+			if relative_Pposition.z >= w*0.5: Particles[grid][particle_idx].velocity.z=-0.1
+			elif relative_Pposition.z <= -w*0.5: Particles[grid][particle_idx].velocity.z=0.1
 	var topEdge= Vector3(_position.x+(l*0.5)-inacurate_radius, _position.y+(h*0.5)-inacurate_radius, _position.z+(w*0.5)-inacurate_radius)
 	var bottomEdge= Vector3(_position.x-(l*0.5)+inacurate_radius, _position.y-(h*0.5)+inacurate_radius, _position.z-(w*0.5)+inacurate_radius)
 #	Particles[particle_idx].global_position=clamp(Particles[particle_idx].global_position,bottomEdge,topEdge)
@@ -165,14 +224,18 @@ func _smoothing_function_derivative2(radius:float, distance:float):
 	var scalar = -12/ (PI * pow(radius,4))
 	return scalar * pow(difference,1)
 	
-func _Calculate_Density(CurrentParticle:int):
+
+func Calculate_Density(CurrentParticlePostion:Vector3):
 	var density:float = 0
 	const mass:float = 1
-	for _particle in range(len(Particles)):
-		if _particle!=CurrentParticle:
-			var distance:float = abs(Particles[CurrentParticle].global_position.distance_to(Particles[_particle].global_position))
-			var influence:float = _smoothing_function2(smoothing_radius, distance)
-			density+= mass*influence
+	for effectedGrid in EffectiveGridPositions:
+		var currentHash= HashPosition(effectedGrid+CurrentParticlePostion)
+		if currentHash<len(Particles):
+			for _particle in Particles[currentHash]:
+				if _particle.global_position != CurrentParticlePostion:
+					var distance:float = abs(CurrentParticlePostion.distance_to(_particle.global_position))
+					var influence:float = _smoothing_function2(smoothing_radius, distance)
+					density+= mass*influence
 	return density
 
 
@@ -186,63 +249,47 @@ func _Shared_Pressure(DensityA:float, DensityB:float):
 	var pressureB= _Desnity_to_Pressure(DensityB)
 	return (pressureA+pressureB)/2
 
-func _Calculate_Property_Gradient(CurrentParticle:int):
-	var gradientProperty:Vector3 = Vector3.ZERO
-	const mass:float = 1
-	for _particle in range(len(Particles)):
-		if _particle!=CurrentParticle:
-			var distance:float = abs(Particles[CurrentParticle].global_position.distance_to(Particles[_particle].global_position))
-			var direction = Vector3.ZERO
-			if distance>0:
-				direction = (Particles[CurrentParticle].global_position-Particles[_particle].global_position)/distance
-			else:
-				direction= Vector3(rng.randi_range(-1,1), rng.randi_range(-1,1), rng.randi_range(-1,1))
-			var slope:float = _smoothing_function_derivative(smoothing_radius, distance)
-			var density= Densities[_particle]
-			gradientProperty+= density * direction * slope * mass / density
-	return gradientProperty
 	
-func _Calculate_Pressure(CurrentParticle:int):
+
+func Calculate_Pressure(CurrentParticle:Particle3D):
 	var limit = 1
 	var PressureForce:Vector3 = Vector3.ZERO
 	const mass:float = 1
-	for _particle in range(len(Particles)):
-		if _particle!=CurrentParticle:
-			var distance:float = abs(Particles[CurrentParticle].global_position.distance_to(Particles[_particle].global_position))
-			if distance >= smoothing_radius: continue
-			var direction = Vector3.ZERO
-			if distance>0:
-				direction = (Particles[CurrentParticle].global_position-Particles[_particle].global_position)/distance
-			else:
-				direction= Vector3(rng.randi_range(-1,1), rng.randi_range(-1,1), rng.randi_range(-1,1))
-				if direction.x ==0 and direction.y ==0 and direction.z==0:
-					var sign=[-1,1]
-					direction[rng.randi_range(0,2)]=sign[rng.randi_range(0,1)]		
-			var slope:float = _smoothing_function_derivative2(smoothing_radius, distance)
-			var density= Densities[_particle]
-			var sharedPressure= _Shared_Pressure(density, Densities[CurrentParticle])
-			var CurrentPressure= -sharedPressure * direction * slope * mass / density
-#			if CurrentPressure.length()>500:
-#				print()
-#				print(CurrentPressure, " ", distance, " ", -sharedPressure, " ", slope, " ", density)
-			PressureForce+= CurrentPressure
+	for effectedGrid in EffectiveGridPositions:
+		var currentHash= HashPosition(effectedGrid+CurrentParticle.global_position)
+		if currentHash<len(Particles):
+			for _particle in Particles[currentHash]:
+				if _particle.global_position != CurrentParticle.global_position:
+					var distance:float = CurrentParticle.global_position.distance_to(_particle.global_position)
+					if distance >= smoothing_radius: continue
+					var direction = Vector3.ZERO
+					if distance>0:
+						direction = (CurrentParticle.global_position-_particle.global_position)/distance
+					else:
+						direction= Vector3(rng.randi_range(-1,1), rng.randi_range(-1,1), rng.randi_range(-1,1))
+						if direction.x ==0 and direction.y ==0 and direction.z==0:
+							var Sign=[-1,1]
+							direction[rng.randi_range(0,2)]=Sign[rng.randi_range(0,1)]	
+			
+					var slope:float = _smoothing_function_derivative2(smoothing_radius, distance)
+					var density= max(_particle.density, 0.0001)
+					var sharedPressure= _Shared_Pressure(density, CurrentParticle.density)
+					var CurrentPressure= -sharedPressure * direction * slope * mass / density
+					PressureForce+= CurrentPressure
 	return PressureForce
 
-
-
 func _process(delta):
-	
+#	print(allParticles[1].density)
 	if tool or not Engine.is_editor_hint():
-		var Threads= []
 		var avDens=0
 		if len(Particles)>0:
-			Densities=[]
-			for i in range(len(Particles)):
-				Particles[i].velocity+= Vector3.DOWN * gravConstant * delta
-				var dens=_Calculate_Density(i)
-				avDens+=dens
-				Densities.append(dens)
-			avDens/=len(Particles)
+			for grid in range(Particles.size()):
+				for currentParticleIDX in range(Particles[grid].size()):
+					Particles[grid][currentParticleIDX].velocity+= Vector3.DOWN * gravConstant * delta
+					var dens= Calculate_Density(Particles[grid][currentParticleIDX].global_position)
+					avDens+=dens
+					Particles[grid][currentParticleIDX].density=dens
+			avDens/=allParticles.size()
 			if num_avgs==0:
 				averagedDensity=avDens
 				num_avgs+=1
@@ -252,58 +299,44 @@ func _process(delta):
 			else:
 				averagedDensity=avDens
 				num_avgs=1
-			emit_signal("update_density", averagedDensity)
-			for i in range(len(Particles)):
-				var pressureForce = _Calculate_Pressure(i)
-				var pressure_acceleration=Vector3.ZERO
-				if Densities[i]>0:
-					pressure_acceleration = pressureForce/Densities[i]
-					var vel=pressure_acceleration*delta
-#					print(vel)
-					Particles[i].velocity+= pressure_acceleration * delta
-			const limit =2
-			for i in range(len(Particles)):
-				if Particles[i].velocity!=Vector3.ZERO:
-					if sign(Particles[i].velocity.x) == 1: Particles[i].velocity.x=min(Particles[i].velocity.x, limit)
-					else: Particles[i].velocity.x=max(Particles[i].velocity.x, -limit)
+			for grid in range(Particles.size()):
+				for currentParticleIDX in range(Particles[grid].size()):
+					var pressureForce = Calculate_Pressure(Particles[grid][currentParticleIDX])
+					var pressure_acceleration=Vector3.ZERO
+					if Particles[grid][currentParticleIDX].density>0:
+						pressure_acceleration = pressureForce/Particles[grid][currentParticleIDX].density
+						var vel=pressure_acceleration*delta
+						Particles[grid][currentParticleIDX].velocity+= pressure_acceleration * delta
+			const limit = 2
+			for grid in range(Particles.size()):
+				for currentParticleIDX in range(Particles[grid].size()):
+					if Particles[grid][currentParticleIDX].velocity!=Vector3.ZERO:
+						if sign(Particles[grid][currentParticleIDX].velocity.x) == 1: Particles[grid][currentParticleIDX].velocity.x=min(Particles[grid][currentParticleIDX].velocity.x, limit)
+						else: Particles[grid][currentParticleIDX].velocity.x=max(Particles[grid][currentParticleIDX].velocity.x, -limit)
 
-					if sign(Particles[i].velocity.y) == 1: Particles[i].velocity.y=min(Particles[i].velocity.y, limit)
-					else: Particles[i].velocity.y=max(Particles[i].velocity.y, -limit)
+						if sign(Particles[grid][currentParticleIDX].velocity.y) == 1: Particles[grid][currentParticleIDX].velocity.y=min(Particles[grid][currentParticleIDX].velocity.y, limit)
+						else: Particles[grid][currentParticleIDX].velocity.y=max(Particles[grid][currentParticleIDX].velocity.y, -limit)
 
-					if sign(Particles[i].velocity.z) == 1: Particles[i].velocity.z=min(Particles[i].velocity.z, limit)
-					else: Particles[i].velocity.z=max(Particles[i].velocity.z, -limit)
-				attract_repulse_particles()
-				_handle_bounds(i, boundary_dim.x, boundary_dim.z, boundary_dim.y, boundary_pos)
-#				delta/=2
-				Particles[i].global_position+= Particles[i].velocity * delta
-				if debug:
-					_draw_velocity_arrows()
+						if sign(Particles[grid][currentParticleIDX].velocity.z) == 1: Particles[grid][currentParticleIDX].velocity.z=min(Particles[grid][currentParticleIDX].velocity.z, limit)
+						else: Particles[grid][currentParticleIDX].velocity.z=max(Particles[grid][currentParticleIDX].velocity.z, -limit)
+			attract_repulse_particles()
+			for grid in range(Particles.size()):
+				for currentParticleIDX in range(Particles[grid].size()):
+					handle_bounds(grid,currentParticleIDX, boundary_dim.x, boundary_dim.z, boundary_dim.y, boundary_pos)
+					Particles[grid][currentParticleIDX].global_position+= Particles[grid][currentParticleIDX].velocity * delta
+			if debug:
+				_draw_velocity_arrows()
+			reHash()
 
-
-# interaction functions
-func get_Particle_array():
-	return Particles
-	
-func get_Particle_Data(index:int):
-	if (selectedParticleIdx!=index or index==-1) and selectedParticleIdx:
-		Particles[selectedParticleIdx].deselect()
-		selectedParticleIdx=-1
-	if index!=-1:
-		selectedParticleIdx=index
-		Particles[index].select()
-		return [Particles[index].global_position, Particles[index].velocity, Densities[index]]
-	else: return null
 
 func attract_repulse_particles():
 	if interactData[0]==true:
-#		print("something is happening")
-		for i in range(len(Particles)):
-			if Particles[i].global_position.distance_to(interactData[3]) <= smoothing_radius*interactData[5]:
+		for i in range(allParticles.size()):
+			if allParticles[i].global_position.distance_to(interactData[3]) <= smoothing_radius*interactData[5]:
 				if interactData[1]==true:
-					Particles[i].velocity+=interactData[4]*Particles[i].global_position.direction_to(interactData[3])
-					
+					allParticles[i].velocity+=interactData[4]*allParticles[i].global_position.direction_to(interactData[3])
 				else:
-					Particles[i].velocity+=-1*interactData[4]*Particles[i].global_position.direction_to(interactData[3])
+					allParticles[i].velocity+=-1*interactData[4]*allParticles[i].global_position.direction_to(interactData[3])
 		visuallizeInteract(interactData[3], interactData[1], smoothing_radius*interactData[5])
 
 	
@@ -405,72 +438,47 @@ func clear_visualization():
 	if mesh_instance_spheres and mesh_instance_spheres.mesh:
 		mesh_instance_spheres.mesh.clear_surfaces()
 
-
-func _on_character_body_3d_stop_attract_repulse():
-	interactData[0]=false
-	clear_visualization()
-	pass # Replace with function body.
-
-
-func _on_character_body_3d_start_attract_repulse(mode:bool, lookDir:Vector3, distanceTo:float, lookingFrom:Vector3):
-	interactData[0]=true
-	interactData[1]=mode
-	interactData[2]=distanceTo
-	interactData[3]=lookDir*distanceTo+lookingFrom
-	print("hi")
-	attract_repulse_particles()
-#	print(lookDir,distanceTo,"	",lookingFrom," : ", lookDir*distanceTo+lookingFrom)
-#	drawVector(lookDir, lookingFrom, 3)
-#	print("continuing")
-	pass # Replace with function body.
-
-
-
-func _on_character_body_3d_update_attract_repulse(lookingAt:Vector3, lookingFrom:Vector3):
-	interactData[3]=lookingAt*interactData[2]+lookingFrom
-	pass # Replace with function body.
-
-
-
-func Find_And_Select_Particle():
-	var dirTo= global_transform.basis.z
+func Find_And_Select_Particle(viewerPosition:Vector3, dirTo:Vector3):
 	var closest_particleIDX=null
-	for i in len(Particles):
-		var dirFrom=Particles[i].global_position.direction_to(global_position)
-		var distance=Particles[i].global_position.distance_to(global_position)
+	for i in len(allParticles):
+		var dirFrom=allParticles[i].global_position.direction_to(viewerPosition)
+		var distance=allParticles[i].global_position.distance_to(viewerPosition)
 		var error = 0.3/distance
 		if closest_particleIDX:
-			if ((dirFrom)-dirTo).length() < error and distance < Particles[closest_particleIDX].global_position.distance_to(global_position):
+			if ((dirFrom)-dirTo).length() < error and distance < allParticles[closest_particleIDX].global_position.distance_to(viewerPosition):
 				closest_particleIDX=i
 		else:
 			if ((dirFrom)-dirTo).length()<error:
 				closest_particleIDX=i
 	if closest_particleIDX:
-		selectParticle(closest_particleIDX)
+		allParticles[closest_particleIDX].select()
+		if selectedParticleIDX!=-1:
+			allParticles[selectedParticleIDX].deselect()
+		selectedParticleIDX=closest_particleIDX
+		return allParticles[closest_particleIDX]
 	else:
-		selectParticle(-1)
-	return Particles[closest_particleIDX]
-	
-func selectParticle(IDX:int):
-	Particles[IDX].select()
+		if selectedParticleIDX!=-1:
+			allParticles[selectedParticleIDX].deselect()
+	return null
 
-func Find_Interact_Point(mode, lookDirection:Vector3, lookFromPos:Vector3):
-	var closest_particle=null
-	for i in len(Particles):
-		var dirFrom=Particles[i].global_position.direction_to(lookFromPos)
-		var distance=Particles[i].global_position.distance_to(lookFromPos)
+func Find_and_Interact_Point(mode,  viewerPosition:Vector3, dirTo:Vector3,):
+	var closest_particleIDX=null
+	for i in len(allParticles):
+		var dirFrom=allParticles[i].global_position.direction_to(viewerPosition)
+		var distance=allParticles[i].global_position.distance_to(viewerPosition)
 		var error = 0.3/distance
-		if closest_particle:
-			if ((dirFrom)-lookDirection).length() < error and distance < Particles[closest_particle].global_position.distance_to(lookFromPos):
-				closest_particle=i
+		if closest_particleIDX:
+			if ((dirFrom)-dirTo).length() < error and distance < allParticles[closest_particleIDX].global_position.distance_to(viewerPosition):
+				closest_particleIDX=i
 		else:
-			if ((dirFrom)-lookDirection).length()<error:
-				closest_particle=i
-	if closest_particle:
-		var distanceToInteract = Particles[closest_particle].global_position.distance_to(lookFromPos)
-		Attract_Repulse(mode, -lookDirection,distanceToInteract, lookFromPos)
+			if ((dirFrom)-dirTo).length()<error:
+				closest_particleIDX=i
+	if closest_particleIDX:
+		var distanceToInteract = allParticles[closest_particleIDX].global_position.distance_to(viewerPosition)
+		Start_Attract_Repulse(mode, -dirTo, distanceToInteract, viewerPosition)
 
-func Attract_Repulse(mode:bool, lookDir:Vector3, distanceTo:float, lookingFrom:Vector3):
+	
+func Start_Attract_Repulse(mode:bool, lookDir:Vector3, distanceTo:float, lookingFrom:Vector3):
 	interactData[0]=true
 	interactData[1]=mode
 	interactData[2]=distanceTo
@@ -478,6 +486,17 @@ func Attract_Repulse(mode:bool, lookDir:Vector3, distanceTo:float, lookingFrom:V
 	attract_repulse_particles()
 	pass # Replace with function body.
 
+func Stop_Attract_Repulse():
+	interactData[0]=false
+	clear_visualization()
+	pass # Replace with function body.
+
+
+func Update_Attract_Repulse(lookingAt:Vector3, lookingFrom:Vector3):
+	interactData[3]=lookingAt*interactData[2]+lookingFrom
+	pass # Replace with function body.
+
+	
 #debug functions
 func _draw_velocity_arrows():
 	var arrow_length_multiplier = 0.1  # Scale velocities for visibility

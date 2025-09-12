@@ -1,16 +1,16 @@
 [gd_scene load_steps=20 format=3 uid="uid://6aagd2lxfjof"]
 
-[ext_resource type="Script" path="res://scripts/3D_scirpts/CharacterBody3D.gd" id="1_tpwg3"]
+[ext_resource type="Script" path="res://scripts/3D_scirpts/Viewer.gd" id="1_yu78f"]
 [ext_resource type="Script" path="res://scripts/3D_scirpts/Camera3D.gd" id="2_cwe7p"]
 [ext_resource type="Script" path="res://scripts/3D_scirpts/Border.gd" id="3_475id"]
-[ext_resource type="Script" path="res://scenes/HandleTools.gd" id="3_rm5tu"]
 [ext_resource type="ButtonGroup" uid="uid://ginn17xatepb" path="res://groups/ToolGroup.tres" id="4_kmhxf"]
 [ext_resource type="Material" uid="uid://cgwiaw23c4gp3" path="res://materials/BorderMaterial.tres" id="4_rfdn5"]
-[ext_resource type="Script" path="res://scenes/DensityValue.gd" id="5_53s88"]
 [ext_resource type="Script" path="res://scripts/3D_scirpts/Fluid3D.gd" id="5_i0cf2"]
-[ext_resource type="Script" path="res://scripts/3D_scirpts/HashedFluid3D.gd" id="6_b2dsm"]
-[ext_resource type="Script" path="res://scenes/ParticleStatsContainer.gd" id="9_41mmx"]
-[ext_resource type="Script" path="res://scenes/Crosshair.gd" id="9_ydcvk"]
+[ext_resource type="Script" path="res://HandleTools.gd" id="7_f5muv"]
+[ext_resource type="Script" path="res://scripts/3D_scirpts/UI/DensityValue.gd" id="9_bowlu"]
+[ext_resource type="Script" path="res://scripts/3D_scirpts/UI/ParticleStatsContainer.gd" id="10_4xmva"]
+[ext_resource type="Script" path="res://scenes/TargetDensValue.gd" id="10_cjmto"]
+[ext_resource type="Script" path="res://scripts/3D_scirpts/UI/Crosshair.gd" id="11_ojti6"]
 
 [sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_qfivf"]
 sky_horizon_color = Color(0.64625, 0.65575, 0.67075, 1)
@@ -92,11 +92,12 @@ environment = SubResource("Environment_0jb3i")
 transform = Transform3D(0.999848, 0.0151142, -0.0087262, 0, 0.5, 0.866025, 0.0174524, -0.865894, 0.499924, 0, 0, 0)
 shadow_enabled = true
 
-[node name="CharacterBody3D" type="CharacterBody3D" parent="SubViewportContainer/SubViewport/Simulation3D"]
+[node name="Viewer3D" type="CharacterBody3D" parent="SubViewportContainer/SubViewport/Simulation3D"]
+unique_name_in_owner = true
 transform = Transform3D(1, 0, 0, 0, -4.37114e-08, 1, 0, -1, -4.37114e-08, 0, 5, 0)
-script = ExtResource("1_tpwg3")
+script = ExtResource("1_yu78f")
 
-[node name="Camera3D" type="Camera3D" parent="SubViewportContainer/SubViewport/Simulation3D/CharacterBody3D"]
+[node name="Camera3D" type="Camera3D" parent="SubViewportContainer/SubViewport/Simulation3D/Viewer3D"]
 current = true
 fov = 107.47
 script = ExtResource("2_cwe7p")
@@ -241,6 +242,96 @@ operation = 2
 size = Vector3(4.6, 1.8, 4.6)
 material = ExtResource("4_rfdn5")
 
+[node name="@CSGBox3D@38396" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border"]
+size = Vector3(5, 2, 5)
+material = ExtResource("4_rfdn5")
+
+[node name="@CSGBox3D@38397" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border/@CSGBox3D@38396"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 0)
+operation = 2
+size = Vector3(4.6, 1.8, 4.6)
+material = ExtResource("4_rfdn5")
+
+[node name="@CSGBox3D@41937" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border"]
+size = Vector3(5, 2, 5)
+material = ExtResource("4_rfdn5")
+
+[node name="@CSGBox3D@41938" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border/@CSGBox3D@41937"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 0)
+operation = 2
+size = Vector3(4.6, 1.8, 4.6)
+material = ExtResource("4_rfdn5")
+
+[node name="@CSGBox3D@43325" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border"]
+size = Vector3(5, 2, 5)
+material = ExtResource("4_rfdn5")
+
+[node name="@CSGBox3D@43326" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border/@CSGBox3D@43325"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 0)
+operation = 2
+size = Vector3(4.6, 1.8, 4.6)
+material = ExtResource("4_rfdn5")
+
+[node name="@CSGBox3D@44699" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border"]
+size = Vector3(5, 2, 5)
+material = ExtResource("4_rfdn5")
+
+[node name="@CSGBox3D@44700" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border/@CSGBox3D@44699"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 0)
+operation = 2
+size = Vector3(4.6, 1.8, 4.6)
+material = ExtResource("4_rfdn5")
+
+[node name="@CSGBox3D@46073" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border"]
+size = Vector3(5, 2, 5)
+material = ExtResource("4_rfdn5")
+
+[node name="@CSGBox3D@46074" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border/@CSGBox3D@46073"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 0)
+operation = 2
+size = Vector3(4.6, 1.8, 4.6)
+material = ExtResource("4_rfdn5")
+
+[node name="@CSGBox3D@48290" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border"]
+size = Vector3(5, 2, 5)
+material = ExtResource("4_rfdn5")
+
+[node name="@CSGBox3D@48291" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border/@CSGBox3D@48290"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 0)
+operation = 2
+size = Vector3(4.6, 1.8, 4.6)
+material = ExtResource("4_rfdn5")
+
+[node name="@CSGBox3D@49446" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border"]
+size = Vector3(5, 2, 5)
+material = ExtResource("4_rfdn5")
+
+[node name="@CSGBox3D@49447" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border/@CSGBox3D@49446"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 0)
+operation = 2
+size = Vector3(4.6, 1.8, 4.6)
+material = ExtResource("4_rfdn5")
+
+[node name="@CSGBox3D@50313" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border"]
+size = Vector3(5, 2, 5)
+material = ExtResource("4_rfdn5")
+
+[node name="@CSGBox3D@50314" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border/@CSGBox3D@50313"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 0)
+operation = 2
+size = Vector3(4.6, 1.8, 4.6)
+material = ExtResource("4_rfdn5")
+
+[node name="@CSGBox3D@55553" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border"]
+size = Vector3(5, 2, 5)
+material = ExtResource("4_rfdn5")
+
+[node name="@CSGBox3D@55554" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border/@CSGBox3D@55553"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 0)
+operation = 2
+size = Vector3(4.6, 1.8, 4.6)
+material = ExtResource("4_rfdn5")
+
 [node name="@CSGBox3D@19100" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border"]
 size = Vector3(5, 2, 5)
 material = ExtResource("4_rfdn5")
@@ -254,9 +345,6 @@ material = ExtResource("4_rfdn5")
 [node name="Fluid3D" type="Node3D" parent="SubViewportContainer/SubViewport/Simulation3D"]
 unique_name_in_owner = true
 script = ExtResource("5_i0cf2")
-
-[node name="HashedFluid3D" type="Node3D" parent="SubViewportContainer/SubViewport/Simulation3D"]
-script = ExtResource("6_b2dsm")
 
 [node name="PanelContainer" type="PanelContainer" parent="."]
 layout_mode = 1
@@ -273,7 +361,7 @@ layout_mode = 2
 layout_mode = 2
 theme_override_constants/margin_top = 4
 theme_override_constants/margin_bottom = 5
-script = ExtResource("3_rm5tu")
+script = ExtResource("7_f5muv")
 
 [node name="HBoxContainer" type="HBoxContainer" parent="PanelContainer/VBoxContainer/ToolMarginContainer"]
 layout_mode = 2
@@ -367,7 +455,7 @@ size_flags_stretch_ratio = 2.2
 text = "0"
 autowrap_mode = 2
 text_overrun_behavior = 1
-script = ExtResource("5_53s88")
+script = ExtResource("9_bowlu")
 
 [node name="MarginContainer4" type="MarginContainer" parent="PanelContainer/VBoxContainer"]
 layout_mode = 2
@@ -376,14 +464,14 @@ theme_override_constants/margin_left = 5
 [node name="HBoxContainer3" type="HBoxContainer" parent="PanelContainer/VBoxContainer/MarginContainer4"]
 layout_mode = 2
 
-[node name="Label4" type="Label" parent="PanelContainer/VBoxContainer/MarginContainer4/HBoxContainer3"]
+[node name="TargetDensLabel" type="Label" parent="PanelContainer/VBoxContainer/MarginContainer4/HBoxContainer3"]
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 1
 text = "Target Density"
 autowrap_mode = 2
 
-[node name="Label5" type="Label" parent="PanelContainer/VBoxContainer/MarginContainer4/HBoxContainer3"]
+[node name="TargetDensValue" type="Label" parent="PanelContainer/VBoxContainer/MarginContainer4/HBoxContainer3"]
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 1
@@ -391,11 +479,13 @@ size_flags_stretch_ratio = 2.2
 text = "0"
 autowrap_mode = 2
 text_overrun_behavior = 1
+script = ExtResource("10_cjmto")
 
 [node name="ParticleStatsContainer" type="VBoxContainer" parent="PanelContainer/VBoxContainer"]
+unique_name_in_owner = true
 layout_mode = 2
 size_flags_vertical = 3
-script = ExtResource("9_41mmx")
+script = ExtResource("10_4xmva")
 
 [node name="MarginContainer5" type="MarginContainer" parent="PanelContainer/VBoxContainer/ParticleStatsContainer"]
 layout_mode = 2
@@ -504,7 +594,7 @@ grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
 theme_override_styles/panel = SubResource("StyleBoxEmpty_7kytu")
-script = ExtResource("9_ydcvk")
+script = ExtResource("11_ojti6")
 
 [node name="ColorRect4" type="ColorRect" parent="Crosshair"]
 layout_mode = 1
@@ -561,10 +651,3 @@ mouse_filter = 2
 color = Color(1, 0, 0, 1)
 
 [node name="Node" type="Node" parent="."]
-
-[connection signal="StartAttract_Repulse" from="SubViewportContainer/SubViewport/Simulation3D/CharacterBody3D" to="SubViewportContainer/SubViewport/Simulation3D/Fluid3D" method="_on_character_body_3d_start_attract_repulse"]
-[connection signal="StopAttract_Repulse" from="SubViewportContainer/SubViewport/Simulation3D/CharacterBody3D" to="SubViewportContainer/SubViewport/Simulation3D/Fluid3D" method="_on_character_body_3d_stop_attract_repulse"]
-[connection signal="UpdateAttract_Repulse" from="SubViewportContainer/SubViewport/Simulation3D/CharacterBody3D" to="SubViewportContainer/SubViewport/Simulation3D/Fluid3D" method="_on_character_body_3d_update_attract_repulse"]
-[connection signal="selectParticle" from="SubViewportContainer/SubViewport/Simulation3D/CharacterBody3D" to="PanelContainer/VBoxContainer/ParticleStatsContainer" method="_on_character_body_3d_select_particle"]
-[connection signal="update_density" from="SubViewportContainer/SubViewport/Simulation3D/Fluid3D" to="PanelContainer/VBoxContainer/MarginContainer3/HBoxContainer2/DensityValue" method="_on_fluid_3d_update_density"]
-[connection signal="updateTool" from="PanelContainer/VBoxContainer/ToolMarginContainer" to="SubViewportContainer/SubViewport/Simulation3D/CharacterBody3D" method="_on_tool_margin_container_update_tool"]

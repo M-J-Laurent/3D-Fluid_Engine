@@ -16,8 +16,9 @@ var canInteract=true
 var mouse_button_held=true
 @onready var crosshair=%Crosshair
 @onready var Fluid= %Fluid3D
-@onready var selectLabels=%selectedParticleLabels
-#@onready var Fluid= %HashedFluid3D
+@onready var selectLabels=%ParticleStatsContainer3D
+@onready var toolLabel=%ToolMarginContainer
+
 
 
 
@@ -51,7 +52,8 @@ func _ready():
 #		emit_signal("selectParticle", -1)
 func SelectParticle():
 	var SelectedParticle:Particle3D=Fluid.Find_And_Select_Particle(global_transform.basis.z, global_position)
-	selectLabels.attready
+	selectLabels.Show_Particle_Data(SelectedParticle)
+
 func InteractWithParticles(mode:bool):
 	Fluid.Find_Interact_Point(global_transform.basis.z, global_position)
 
@@ -90,13 +92,10 @@ func _unhandled_input(event):
 				if selectedTool == "Interact":
 					InteractWithParticles(true)
 					
-#			if event.is_pressed() and mouse_button_held:
-#				if selectedTool == "Interact":
-#					emit_signal("UpdateAttract_Repulse", -global_transform.basis.z, global_position)
 
 			if event.is_released():
 				if selectedTool == "Interact":
-					emit_signal("StopAttract_Repulse")
+					Fluid3D.Stop_Attract_Repulse()
 				mouse_button_held = false  # Reset on release
 
 		elif event.get_button_index() == 2:  # Right mouse button
@@ -104,54 +103,16 @@ func _unhandled_input(event):
 				mouse_button_held = true
 				if selectedTool == "Interact":
 					InteractWithParticles(false)
-			
-#			if event.is_pressed() and mouse_button_held:
-#				if selectedTool == "Interact":
-#					emit_signal("UpdateAttract_Repulse", -global_transform.basis.z, global_position)
-
+						
 			if event.is_released():
 				if selectedTool == "Interact":
-					emit_signal("StopAttract_Repulse")
+					Fluid3D.Stop_Attract_Repulse()
 				mouse_button_held = false  # Reset on release
-#		if event.is_pressed():
-#			if event.get_button_index() == 1:
-#				if canInteract:
-#					if selectedTool=="Select":
-#						SelectParticle()
-#					if selectedTool=="Interact":
-#						InteractWithParticles(true)
-#					canInteract=false
-#				if not canInteract and selectedTool=="Interact":
-#					emit_signal("UpdateAttract_Repulse", -global_transform.basis.z, global_position)
-#			if event.get_button_index()==2:
-#				if canInteract:
-#					if selectedTool=="Interact":
-#						InteractWithParticles(false)
-#					canInteract=false
-#		if event.is_released():
-#			if selectedTool=="Interact":
-#				emit_signal("StopAttract_Repulse")
-#			canInteract=true
 		
 				
 			
 	
 func _physics_process(delta):
-	if Input.is_action_pressed("tab"):
-		crosshair.set_invisible()
-		mouseControlsCamera=false
-		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
-	if Input.is_action_just_released("tab"):
-		crosshair.set_to_visible()
-		mouseControlsCamera=true
-		Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
-	if Input.is_action_just_pressed("menu"):
-		get_tree().change_scene_to_file("res://scenes/menu.tscn")
-	if mouse_button_held and selectedTool == "Interact":
-		emit_signal("UpdateAttract_Repulse", -global_transform.basis.z, global_position)
-	
-
-	
 	var move_direction := Vector3.ZERO
 	move_direction.x= Input.get_action_strength("right") - Input.get_action_strength("left")
 	move_direction.z= Input.get_action_strength("back") - Input.get_action_strength("forward")
@@ -161,7 +122,6 @@ func _physics_process(delta):
 	velocity.x = move_direction.x * SPEED
 	velocity.y = move_direction.y * SPEED
 	velocity.z = move_direction.z * SPEED
-	
 
 	# Handle Jump.
 	if Input.is_action_pressed("jump"):
@@ -175,10 +135,21 @@ func _physics_process(delta):
 
 	move_and_slide()
 
+func _process(delta):
+	if Input.is_action_pressed("tab"):
+		crosshair.set_invisible()
+		mouseControlsCamera=false
+		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+	if Input.is_action_just_released("tab"):
+		crosshair.set_to_visible()
+		mouseControlsCamera=true
+		Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
+	if Input.is_action_just_pressed("menu"):
+		get_tree().change_scene_to_file("res://scenes/menu.tscn")
+	if selectedTool == "Interact" and mouse_button_held:
+		Fluid3D.Update_Attract_Repulse(-global_transform.basis.z, global_position)
 
-func _on_tool_margin_container_update_tool(Tool):
-	selectedTool=Tool
-	pass
+
 	
 	
 	

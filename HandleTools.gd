@@ -1,27 +1,27 @@
 extends MarginContainer
 
 @onready var select = %SelectTool
-signal updateTool
+@onready var Viewer= %Viewer3D
 var selectedbutton="SelectTool"
 
 # Called every frame. 'delta' is the elapsed time since the previous frame.
 	
-func _process(delta):
+func _process(_delta):
 	var group = select.button_group
 	var button = group.get_pressed_button()
 	if button.name != selectedbutton:
 		if button.name == "BoxTool":
 			selectedbutton=str(button.name)
 #			print(button.name)
-			emit_signal("updateTool", "Box")
+			Viewer.selectedTool="Box"
 		if button.name == "TriangleTool":
 			selectedbutton=str(button.name)
-			emit_signal("updateTool", "Triangle")
+			Viewer.selectedTool="Triangle"
 		if button.name == "InteractTool":
 			selectedbutton=str(button.name)
-			emit_signal("updateTool", "Interact")
+			Viewer.selectedTool="Interact"
 		if button.name == "SelectTool":
 			selectedbutton=str(button.name)
-			emit_signal("updateTool", "Select")
+			Viewer.selectedTool="Select"
 			
 	pass

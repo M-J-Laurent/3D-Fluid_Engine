@@ -8,8 +8,8 @@
 [ext_resource type="Script" path="res://scripts/3D_scirpts/Fluid3D.gd" id="5_i0cf2"]
 [ext_resource type="Script" path="res://HandleTools.gd" id="7_f5muv"]
 [ext_resource type="Script" path="res://scripts/3D_scirpts/UI/DensityValue.gd" id="9_bowlu"]
+[ext_resource type="Script" path="res://scripts/3D_scirpts/UI/TargetDensValue.gd" id="9_dirdt"]
 [ext_resource type="Script" path="res://scripts/3D_scirpts/UI/ParticleStatsContainer.gd" id="10_4xmva"]
-[ext_resource type="Script" path="res://scenes/TargetDensValue.gd" id="10_cjmto"]
 [ext_resource type="Script" path="res://scripts/3D_scirpts/UI/Crosshair.gd" id="11_ojti6"]
 
 [sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_qfivf"]
@@ -332,6 +332,16 @@ operation = 2
 size = Vector3(4.6, 1.8, 4.6)
 material = ExtResource("4_rfdn5")
 
+[node name="@CSGBox3D@24387" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border"]
+size = Vector3(5, 2, 5)
+material = ExtResource("4_rfdn5")
+
+[node name="@CSGBox3D@24388" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border/@CSGBox3D@24387"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 0)
+operation = 2
+size = Vector3(4.6, 1.8, 4.6)
+material = ExtResource("4_rfdn5")
+
 [node name="@CSGBox3D@19100" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border"]
 size = Vector3(5, 2, 5)
 material = ExtResource("4_rfdn5")
@@ -479,7 +489,7 @@ size_flags_stretch_ratio = 2.2
 text = "0"
 autowrap_mode = 2
 text_overrun_behavior = 1
-script = ExtResource("10_cjmto")
+script = ExtResource("9_dirdt")
 
 [node name="ParticleStatsContainer" type="VBoxContainer" parent="PanelContainer/VBoxContainer"]
 unique_name_in_owner = true

@@ -26,6 +26,7 @@ func select():
 	newMaterial.emission_energy_multiplier=16
 	body.mesh.set_material(newMaterial)
 	
+	
 func deselect():
 	body.mesh.set_material(CurSimMaterial)
 

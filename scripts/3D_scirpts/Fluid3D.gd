@@ -15,8 +15,9 @@ var rng := RandomNumberGenerator.new()
 
 var dampMultiplier:float = 0.9
 var target_density:float = 0.9
-var pressureMultiplier:float = 10
-var target_viscosity:float = 25
+var pressureMultiplier:float = 15
+var viscocityStrength:float = 0.01
+var target_viscosity:float = 1
 var smoothing_rad_mult:float = 4
 var averagedDensity:float = 0
 var num_avgs:int=0
@@ -68,18 +69,18 @@ var mesh_instance_debug_arrow
 
 var EffectiveGridPositions=[
 #slice left slice: -y axis
-							Vector3(smoothing_radius,-smoothing_radius,smoothing_radius), Vector3(0,-smoothing_radius,smoothing_radius), Vector3(-smoothing_radius,-smoothing_radius,smoothing_radius),
-							Vector3(smoothing_radius,-smoothing_radius,0),                Vector3(0,-smoothing_radius,0),                Vector3(-smoothing_radius,-smoothing_radius,0),
-							Vector3(smoothing_radius,-smoothing_radius,-smoothing_radius), Vector3(0,-smoothing_radius,-smoothing_radius), Vector3(-smoothing_radius,-smoothing_radius,-smoothing_radius),
+	Vector3(smoothing_radius,-smoothing_radius,smoothing_radius), Vector3(0,-smoothing_radius,smoothing_radius), Vector3(-smoothing_radius,-smoothing_radius,smoothing_radius),
+	Vector3(smoothing_radius,-smoothing_radius,0),                Vector3(0,-smoothing_radius,0),                Vector3(-smoothing_radius,-smoothing_radius,0),
+	Vector3(smoothing_radius,-smoothing_radius,-smoothing_radius), Vector3(0,-smoothing_radius,-smoothing_radius), Vector3(-smoothing_radius,-smoothing_radius,-smoothing_radius),
 #slice middle: on xz plane
-							Vector3(smoothing_radius,0,smoothing_radius),                  Vector3(0,0,smoothing_radius),                 Vector3(-smoothing_radius,0,smoothing_radius),
-							Vector3(smoothing_radius,0,0),                                 Vector3(0,0,0),                                Vector3(-smoothing_radius,0,0),
-							Vector3(smoothing_radius,0,-smoothing_radius),                  Vector3(0,0,-smoothing_radius),                 Vector3(-smoothing_radius,0,-smoothing_radius),
+	Vector3(smoothing_radius,0,smoothing_radius),                  Vector3(0,0,smoothing_radius),                 Vector3(-smoothing_radius,0,smoothing_radius),
+	Vector3(smoothing_radius,0,0),                                 Vector3(0,0,0),                                Vector3(-smoothing_radius,0,0),
+	Vector3(smoothing_radius,0,-smoothing_radius),                  Vector3(0,0,-smoothing_radius),                 Vector3(-smoothing_radius,0,-smoothing_radius),
 #slice right: +y axis		
-							Vector3(smoothing_radius,smoothing_radius,smoothing_radius),   Vector3(0,smoothing_radius,smoothing_radius),  Vector3(-smoothing_radius,smoothing_radius,smoothing_radius),
-							Vector3(smoothing_radius,smoothing_radius,0),                  Vector3(0,smoothing_radius,0),                 Vector3(-smoothing_radius,smoothing_radius,0),
-							Vector3(smoothing_radius,smoothing_radius,-smoothing_radius),   Vector3(0,smoothing_radius,-smoothing_radius),  Vector3(-smoothing_radius,smoothing_radius,-smoothing_radius)
-							]
+	Vector3(smoothing_radius,smoothing_radius,smoothing_radius),   Vector3(0,smoothing_radius,smoothing_radius),  Vector3(-smoothing_radius,smoothing_radius,smoothing_radius),
+	Vector3(smoothing_radius,smoothing_radius,0),                  Vector3(0,smoothing_radius,0),                 Vector3(-smoothing_radius,smoothing_radius,0),
+	Vector3(smoothing_radius,smoothing_radius,-smoothing_radius),   Vector3(0,smoothing_radius,-smoothing_radius),  Vector3(-smoothing_radius,smoothing_radius,-smoothing_radius)
+	]
 	
 	
 	
@@ -278,6 +279,24 @@ func Calculate_Pressure(CurrentParticle:Particle3D):
 					PressureForce+= CurrentPressure
 	return PressureForce
 
+func viscosity_smoothing_function(distance, smoothing_radius):
+	return 12/(PI*pow(smoothing_radius,4))
+	
+
+func Calculate_Viscosity_Force(CurrentParticle:Particle3D):
+	var viscosityForce:Vector3 = Vector3.ZERO
+	for effectedGrid in EffectiveGridPositions:
+		var currentHash= HashPosition(effectedGrid+CurrentParticle.global_position)
+		if currentHash<len(Particles):
+			for _particle in Particles[currentHash]:
+				var dst:float = CurrentParticle.global_position.distance_to(_particle.global_position)
+				var influence = viscosity_smoothing_function(dst, smoothing_radius)
+				viscosityForce += (_particle.velocity-CurrentParticle.velocity)*influence
+	return viscosityForce * viscocityStrength
+				
+				
+
+
 func _process(delta):
 #	print(allParticles[1].density)
 	if tool or not Engine.is_editor_hint():
@@ -293,7 +312,7 @@ func _process(delta):
 			if num_avgs==0:
 				averagedDensity=avDens
 				num_avgs+=1
-			elif num_avgs<10000:
+			elif num_avgs<10000000000000000:
 				averagedDensity= ((averagedDensity*num_avgs)+avDens)/(num_avgs+1)
 				num_avgs+=1
 			else:
@@ -305,8 +324,14 @@ func _process(delta):
 					var pressure_acceleration=Vector3.ZERO
 					if Particles[grid][currentParticleIDX].density>0:
 						pressure_acceleration = pressureForce/Particles[grid][currentParticleIDX].density
-						var vel=pressure_acceleration*delta
 						Particles[grid][currentParticleIDX].velocity+= pressure_acceleration * delta
+			for grid in range(Particles.size()):
+				for currentParticleIDX in range(Particles[grid].size()):
+					var viscosityForce = Calculate_Viscosity_Force(Particles[grid][currentParticleIDX])
+					var viscosity_acceleration=Vector3.ZERO
+					if Particles[grid][currentParticleIDX].density>0:
+						viscosity_acceleration = viscosityForce/Particles[grid][currentParticleIDX].density
+						Particles[grid][currentParticleIDX].velocity+= viscosity_acceleration * delta
 			const limit = 2
 			for grid in range(Particles.size()):
 				for currentParticleIDX in range(Particles[grid].size()):

@@ -25,7 +25,13 @@ func select():
 	newMaterial.emission=Color(0,0,1,1)
 	newMaterial.emission_energy_multiplier=16
 	body.mesh.set_material(newMaterial)
-	
+func affect():
+	var newMaterial = StandardMaterial3D.new()
+	newMaterial.albedo_color=Color(0,1,0,1)
+	newMaterial.emission_enabled=true
+	newMaterial.emission=Color(0,0,1,1)
+	newMaterial.emission_energy_multiplier=16
+	body.mesh.set_material(newMaterial)
 	
 func deselect():
 	body.mesh.set_material(CurSimMaterial)
@@ -88,25 +94,3 @@ static func create(Position:Vector3, rad:float, fluidtype, bounds:Vector3, bound
 	return instance
 
 
-	
-#func create(x:float,y:float,z:float, rad:float, fluidtype, bounds:Vector3, bound_position:Vector3, damp_multiplier:float, Fowner):
-#	global_position =  Vector3(x,y,z)
-#	boundary=bounds
-#	boundPosition=bound_position
-#	dampMultiplier=damp_multiplier
-#	radius=rad
-##	instance.add_child(instance.colision)
-#
-#
-#	var mesh= SphereMesh.new()
-#	mesh.radius=rad
-#	mesh.radial_segments=32
-#	mesh.height=rad*2
-#	mesh.material = fluidtype
-##	var shape = SphereShape3D.new()
-##	shape.radius=rad
-#
-#	body.mesh= mesh
-##	print(get_tree(), owner)
-#	add_child(body)
-#	body.owner = Fowner

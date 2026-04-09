@@ -13,16 +13,16 @@ func _ready():
 func _process(_delta):
 	if Fluid.selectedParticleIDX!=-1:
 		var selectedParticle = Fluid.allParticles[Fluid.selectedParticleIDX]
-		posLabel.text=str(selectedParticle.global_position)
-		velLabel.text=str(selectedParticle.velocity)
-		densLabel.text=str(selectedParticle.density)
+		posLabel.text=str(snapped(selectedParticle.global_position, Vector3(0.0001,0.0001,0.0001)))
+		velLabel.text=str(snapped(selectedParticle.velocity, Vector3(0.0001,0.0001,0.0001)))
+		densLabel.text=str(snapped(selectedParticle.density, 0.0001))											
 
 func Show_Particle_Data(Particle_idx):
 	if Fluid.selectedParticleIDX!=-1:
 		var selectedParticle = Fluid.allParticles[Fluid.selectedParticleIDX]
-		posLabel.text=str(selectedParticle.global_position)
-		velLabel.text=str(selectedParticle.velocity)
-		densLabel.text=str(selectedParticle.density)
+		posLabel.text=str(snapped(selectedParticle.global_position, Vector3(0.0001,0.0001,0.0001)))
+		velLabel.text=str(snapped(selectedParticle.velocity, Vector3(0.0001,0.0001,0.0001)))
+		densLabel.text=str(snapped(selectedParticle.density, 0.0001))
 		visible=true
 	else:
 		visible=false

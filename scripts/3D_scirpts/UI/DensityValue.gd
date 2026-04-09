@@ -8,5 +8,5 @@ extends Label
 	
 func _process(_delta):
 	if Fluid:
-		text=str(snapped(Fluid.averagedDensity,0.0001))
+		text=str(snapped(Fluid.density_EWMA,0.0001))
 	

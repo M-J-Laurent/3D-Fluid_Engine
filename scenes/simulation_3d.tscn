@@ -97,6 +97,13 @@ shadow_enabled = true
 unique_name_in_owner = true
 script = ExtResource("5_i0cf2")
 debug = true
+substep_mode = null
+min_fps = null
+velocity_limit = null
+cfl_safety = null
+max_substeps = null
+min_delta_fps = null
+quality_budget_fraction = null
 
 [node name="Viewer3D" type="CharacterBody3D" parent="SubViewportContainer/SubViewport/Simulation3D"]
 unique_name_in_owner = true
@@ -353,6 +360,16 @@ size = Vector3(5, 2, 5)
 material = ExtResource("4_rfdn5")
 
 [node name="@CSGBox3D@19101" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border/@CSGBox3D@19100"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 0)
+operation = 2
+size = Vector3(4.6, 1.8, 4.6)
+material = ExtResource("4_rfdn5")
+
+[node name="@CSGBox3D@19499" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border"]
+size = Vector3(5, 2, 5)
+material = ExtResource("4_rfdn5")
+
+[node name="@CSGBox3D@19500" type="CSGBox3D" parent="SubViewportContainer/SubViewport/Simulation3D/Border/@CSGBox3D@19499"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 0)
 operation = 2
 size = Vector3(4.6, 1.8, 4.6)

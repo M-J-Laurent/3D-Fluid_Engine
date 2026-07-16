@@ -109,26 +109,10 @@ var mesh_instance_debug_arrow
 	
 	
 func HashPosition(Position:Vector3):
-	var mod;
 	var CellX:int=abs(int(Position.x/smoothing_radius))
 	var CellY:int=abs(int(Position.y/smoothing_radius))
 	var CellZ:int=abs(int(Position.z/smoothing_radius))
-	if Position.x<0 and Position.y<0 and Position.z<0:
-		mod=7
-	elif Position.x<0 and Position.y<0:
-		mod=6						
-	elif Position.x<0 and Position.z<0:
-		mod=5
-	elif Position.y<0 and Position.z<0:
-		mod=4
-	elif Position.x<0:
-		mod=3
-	elif Position.y<0:
-		mod=2
-	elif Position.z<0:
-		mod=1
-	else:
-		mod=0
+	var mod = int(Position.x < 0) + int(Position.y < 0) * 2 + int(Position.z < 0) * 4
 	var HashValue=(((CellX*9737333)+(CellY*32479)+(CellZ*481899))%(8*num_of_particles))+mod
 	return HashValue
 	

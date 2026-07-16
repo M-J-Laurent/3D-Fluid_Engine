@@ -23,6 +23,7 @@ var rng := RandomNumberGenerator.new()
 var positions: PackedVector3Array = []
 var velocities: PackedVector3Array = []
 var densities: PackedFloat32Array = []
+var particle_cells: PackedInt32Array = []
 #spactial hash
 var hashParticles=[]
 #sparse arrays
@@ -121,27 +122,32 @@ func reHash():
 		bucket.clear()
 	for i in num_of_particles:
 		var h = HashPosition(positions[i])
+		particle_cells[i] = h
 		hashParticles[h].append(i)
 
+
 func _build_neighbor_lists():
-	neighbor_indices.clear()
+	var estimated_neighbors_per_particle = 64
+	neighbor_indices.resize(num_of_particles * estimated_neighbors_per_particle)
+	var write_head = 0
 	var rad_sq = smoothing_radius * smoothing_radius
-	
 	for i in num_of_particles:
 		var pi = positions[i]
-		neighbor_offsets[i] = neighbor_indices.size()  # this particle's slice starts here
-		
+		neighbor_offsets[i] = write_head
 		for offset in EffectiveGridPositions:
 			var h = HashPosition(pi + offset)
 			if h >= hashParticles.size(): continue
-			for j in hashParticles[h]:
+			var bucket = hashParticles[h]
+			for j in bucket:
 				if j == i: continue
-				# squared distance — avoid sqrt for the cull
 				var d_sq = pi.distance_squared_to(positions[j])
 				if d_sq < rad_sq:
-					neighbor_indices.append(j)
-	
-	neighbor_offsets[num_of_particles] = neighbor_indices.size()  # sentinel
+					if write_head >= neighbor_indices.size():
+						neighbor_indices.resize(neighbor_indices.size() * 2)
+					neighbor_indices[write_head] = j
+					write_head += 1
+	neighbor_offsets[num_of_particles] = write_head
+	neighbor_indices.resize(write_head)
 
 
 # Called when the node enters the scene tree for the first time.
@@ -192,6 +198,7 @@ func _generate_water(l,w,h, _position):
 	positions.resize(num_of_particles)
 	velocities.resize(num_of_particles)   # zero-initialized
 	densities.resize(num_of_particles)    # zero-initialized
+	particle_cells.resize(num_of_particles)    # zero-initialized
 	# Spatial hash buckets
 	hashParticles.resize(8 * num_of_particles + 8)
 	for i in hashParticles.size():

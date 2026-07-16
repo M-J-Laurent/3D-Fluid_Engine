@@ -124,16 +124,16 @@ size = Vector2(0.2, 4.8)
 [sub_resource type="QuadMesh" id="QuadMesh_x1h2c"]
 size = Vector2(0.2, 4.8)
 
-[sub_resource type="QuadMesh" id="QuadMesh_sxwqe"]
+[sub_resource type="QuadMesh" id="QuadMesh_orcm2"]
 size = Vector2(5.2, 0.2)
 
-[sub_resource type="QuadMesh" id="QuadMesh_ai77c"]
+[sub_resource type="QuadMesh" id="QuadMesh_f6dcu"]
 size = Vector2(5.2, 0.2)
 
-[sub_resource type="QuadMesh" id="QuadMesh_qrquo"]
+[sub_resource type="QuadMesh" id="QuadMesh_fvxml"]
 size = Vector2(0.2, 4.8)
 
-[sub_resource type="QuadMesh" id="QuadMesh_g8m6v"]
+[sub_resource type="QuadMesh" id="QuadMesh_7yfc5"]
 size = Vector2(0.2, 4.8)
 
 [node name="Simulation2D" type="Node2D"]
@@ -312,16 +312,16 @@ mesh = SubResource("QuadMesh_x1h2c")
 
 [node name="@MeshInstance2D@18236" type="MeshInstance2D" parent="Border2D"]
 position = Vector2(0, -2.5)
-mesh = SubResource("QuadMesh_sxwqe")
+mesh = SubResource("QuadMesh_orcm2")
 
 [node name="@MeshInstance2D@18237" type="MeshInstance2D" parent="Border2D"]
 position = Vector2(0, 2.5)
-mesh = SubResource("QuadMesh_ai77c")
+mesh = SubResource("QuadMesh_f6dcu")
 
 [node name="@MeshInstance2D@18238" type="MeshInstance2D" parent="Border2D"]
 position = Vector2(2.5, 0)
-mesh = SubResource("QuadMesh_qrquo")
+mesh = SubResource("QuadMesh_fvxml")
 
 [node name="@MeshInstance2D@18239" type="MeshInstance2D" parent="Border2D"]
 position = Vector2(-2.5, 0)
-mesh = SubResource("QuadMesh_g8m6v")
+mesh = SubResource("QuadMesh_7yfc5")

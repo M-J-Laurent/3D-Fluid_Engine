@@ -16,15 +16,34 @@ enum SubstepMode { PERFORMANCE, QUALITY }
 
 var avg_step_time_sec: float = 0.001 # measured cost of a single sim step, EWMA-smoothed
 
-var hashParticles=[]
-var allParticles:Array[Particle3D]=[]
-var num_of_particles:int=0
-
-var selectedParticleIDX:int=-1
-var interactData=[false,true,0,Vector3(0,0,0),10,1.5]
-
 var rng := RandomNumberGenerator.new()
 
+#Sim states------------------------
+# dense arrays
+var positions: PackedVector3Array = []
+var velocities: PackedVector3Array = []
+var densities: PackedFloat32Array = []
+#spactial hash
+var hashParticles=[]
+#sparse arrays
+var neighbor_indices: PackedInt32Array = []
+var neighbor_offsets: PackedInt32Array = []
+#visual array
+var allParticles:Array[Particle3D]=[]
+
+var num_of_particles:int=0
+var selectedParticleIDX:int=-1
+var interactData=[false,true,0,Vector3(0,0,0),10,1.5]
+var InteractData={
+	"IS_ACTIVE":false,
+	"IS_REPEL":true,
+	"unkown":0,
+	"unkown1":Vector3(0,0,0),
+	"unkown2":10,
+	"unkown3":1.5
+	}
+
+@export var order_of_inacuracy= 27
 var dampMultiplier:float = 0.9
 var target_density:float = 1.5
 var pressureMultiplier:float = 15
@@ -35,8 +54,13 @@ var density_EWMA:float = 0
 var alpha_EWMA:float = 0.7
 var beta_EWMA:float = 1-alpha_EWMA
 
+var populatedGrid=null
+
+var EffectiveGridPositions
+
 var gravConstant:float = 9.81
 
+# Fluid Physics Math---------------------
 const Water_grams_per_mole= 18.02
 const grams_per_liter_Water= 1000.0
 const mole_per_liter_Water = grams_per_liter_Water/Water_grams_per_mole
@@ -57,7 +81,7 @@ const CubicMeter_per_molecule_powers= CubicMeter_per_centimeter * CubicCentimete
 const space_between_molecules= 0.29*pow(10,-9)
 
 
-@export var order_of_inacuracy= 27
+
 var inacuracy_multiplier = max(pow(10,(25-18)), pow(10,min(order_of_inacuracy-18,18)))
 
 @warning_ignore("narrowing_conversion")
@@ -70,19 +94,17 @@ var inacurate_radius:float = snapped(pow((inacurate_CubicMeter_per_molecule * (3
 
 var smoothing_radius:float = inacurate_radius * smoothing_rad_mult
 
+
+#visual loading
 var boundary_dim=Vector3(4.6,1.8,4.6)
 var boundary_pos=Vector3(Vector3(0,0.1,0))
-	
 var fluidType:= preload("res://materials/water.tres")
 var materialType := preload("res://materials/PhysicsWater.tres")
-	
 var mesh_instance_arrows
 var mesh_instance_spheres
 var mesh_instance_debug_arrow
 
-var populatedGrid=null
 
-var EffectiveGridPositions
 	
 	
 	
@@ -110,12 +132,32 @@ func HashPosition(Position:Vector3):
 	var HashValue=(((CellX*9737333)+(CellY*32479)+(CellZ*481899))%(8*num_of_particles))+mod
 	return HashValue
 	
-func reHash():																												
+func reHash():
 	for bucket in hashParticles:
 		bucket.clear()
-	for _particle in allParticles:
-		var currentHash=HashPosition(_particle.global_position)
-		hashParticles[currentHash].append(_particle.id)
+	for i in num_of_particles:
+		var h = HashPosition(positions[i])
+		hashParticles[h].append(i)
+
+func _build_neighbor_lists():
+	neighbor_indices.clear()
+	var rad_sq = smoothing_radius * smoothing_radius
+	
+	for i in num_of_particles:
+		var pi = positions[i]
+		neighbor_offsets[i] = neighbor_indices.size()  # this particle's slice starts here
+		
+		for offset in EffectiveGridPositions:
+			var h = HashPosition(pi + offset)
+			if h >= hashParticles.size(): continue
+			for j in hashParticles[h]:
+				if j == i: continue
+				# squared distance — avoid sqrt for the cull
+				var d_sq = pi.distance_squared_to(positions[j])
+				if d_sq < rad_sq:
+					neighbor_indices.append(j)
+	
+	neighbor_offsets[num_of_particles] = neighbor_indices.size()  # sentinel
 
 
 # Called when the node enters the scene tree for the first time.
@@ -158,47 +200,58 @@ func _ready():
 	pass 
 
 func _generate_water(l,w,h, _position):
-	var volume:int = (l * w * h)/6
-	num_of_particles= volume * inacurate_molecules_per_CubicMeter
+	var volume: int = (l * w * h) / 6
+	num_of_particles = volume * inacurate_molecules_per_CubicMeter
 	print(num_of_particles)
 	
-	#size to maximum hash value
+	# Flat sim state
+	positions.resize(num_of_particles)
+	velocities.resize(num_of_particles)   # zero-initialized
+	densities.resize(num_of_particles)    # zero-initialized
+	# Spatial hash buckets
 	hashParticles.resize(8 * num_of_particles + 8)
 	for i in hashParticles.size():
-		hashParticles[i] = []
+		hashParticles[i] = PackedInt32Array()
+
+	# Neighbor offsets: size N+1 with a trailing sentinel
+	neighbor_offsets.resize(num_of_particles + 1)
 	
-	
-#	num_of_particles = 100
 	var Fowner = get_tree().edited_scene_root
-	var edge = Vector3(_position.x+(l*0.5), _position.y+(h*0.5), _position.z+(w*0.5))
-	for i in range(num_of_particles):
-		var currentPosition=Vector3(edge.x-rng.randf_range(inacurate_radius,l-(inacurate_radius)),
-									edge.y - rng.randf_range(inacurate_radius,h-(inacurate_radius)), 
-									edge.z-rng.randf_range(inacurate_radius,w-(inacurate_radius)))
-#		print(currentPosition)
-		var currentHash=HashPosition(currentPosition)
-		var cur_particle=Particle3D.create(currentPosition, inacurate_radius, fluidType, boundary_dim, boundary_pos, dampMultiplier, Fowner, i)
+	var edge = Vector3(_position.x + l*0.5, _position.y + h*0.5, _position.z + w*0.5)
+	
+	for i in num_of_particles:
+		var p = Vector3(
+			edge.x - rng.randf_range(inacurate_radius, l - inacurate_radius),
+			edge.y - rng.randf_range(inacurate_radius, h - inacurate_radius),
+			edge.z - rng.randf_range(inacurate_radius, w - inacurate_radius))
+		positions[i] = p
+		# velocity, density already zero
+		
+		# Visual node only — no sim state lives here anymore
+		var cur_particle = Particle3D.create(p, inacurate_radius, fluidType, boundary_dim, boundary_pos, dampMultiplier, Fowner, i)
 		allParticles.append(cur_particle)
-		hashParticles[currentHash].append(i)
 		allParticles[i].owner = Fowner
 		add_child(cur_particle)
 		
 		
-
-func handle_bounds(particle_idx, l, w, h, _position):
-	var particle = allParticles[particle_idx]
-	var relative_pos = particle.global_position - _position
+func handle_bounds(i: int, l, w, h, _position):
+	var pos = positions[i]
+	var vel = velocities[i]
+	var relative_pos = pos - _position
 	var limits = Vector3(l * 0.5, h * 0.5, w * 0.5) - Vector3.ONE * inacurate_radius
+	
 	for axis in 3:
 		if relative_pos[axis] > limits[axis]:
 			var penetration = relative_pos[axis] - limits[axis]
-			particle.global_position[axis] = _position[axis] + limits[axis] - penetration
-			particle.velocity[axis] *= -dampMultiplier
+			pos[axis] = _position[axis] + limits[axis] - penetration
+			vel[axis] *= -dampMultiplier
 		elif relative_pos[axis] < -limits[axis]:
 			var penetration = -limits[axis] - relative_pos[axis]
-			particle.global_position[axis] = _position[axis] - limits[axis] + penetration
-			particle.velocity[axis] *= -dampMultiplier
+			pos[axis] = _position[axis] - limits[axis] + penetration
+			vel[axis] *= -dampMultiplier
 	
+	positions[i] = pos
+	velocities[i] = vel
 
 func _get_neighbor_ids(particle: Particle3D):
 	var neighbors = []
@@ -210,6 +263,8 @@ func _get_neighbor_ids(particle: Particle3D):
 					neighbors.append(pid)
 	return neighbors
 
+
+#smoothing functions ---------------------
 func _smoothing_function(radius:float, distance:float):
 	distance/=radius
 	radius=1
@@ -236,27 +291,12 @@ func _smoothing_function_derivative2(radius:float, distance:float):
 	var difference = max(0,radius - distance)
 	var scalar = -12/ (PI * pow(radius,4))
 	return scalar * pow(difference,1)
+
+func viscosity_smoothing_function(distance, smoothing_radius):
+	return 12/(PI*pow(smoothing_radius,4))
 	
 
-func Calculate_Density(currentParticle:Particle3D):
-	var density:float = 0
-	const mass:float = 1
-	var hash:int
-	var neighborPos
-	var distance:float
-	for grid in EffectiveGridPositions:
-		grid+=currentParticle.global_position
-		hash= HashPosition(grid)
-		for neighborID in hashParticles[hash]:
-			if neighborID==currentParticle.id: continue
-			neighborPos=allParticles[neighborID].global_position
-			distance = abs(currentParticle.global_position.distance_to(neighborPos))
-			if distance >= smoothing_radius: continue
-			var influence:float = _smoothing_function2(smoothing_radius, distance)
-			density+= mass*influence
-	return density
-
-
+# Fluid Equation Helpers
 func _Desnity_to_Pressure(density:float):
 	var Density_error= (density-target_density)/target_density
 	var pressure = Density_error * pressureMultiplier
@@ -267,56 +307,59 @@ func _Shared_Pressure(DensityA:float, DensityB:float):
 	var pressureB= _Desnity_to_Pressure(DensityB)
 	return (pressureA+pressureB)/2
 
-func Calculate_Pressure(currentParticle:Particle3D):
-	var limit = 1
-	var PressureForce:Vector3 = Vector3.ZERO
-	const mass:float = 1
-	var hash:int
-	var neighbor
-	var distance:float
-	for grid in EffectiveGridPositions:
-		grid+=currentParticle.global_position
-		hash= HashPosition(grid)
-		for neighborID in hashParticles[hash]:
-			if neighborID==currentParticle.id: continue
-			neighbor=allParticles[neighborID]
-			distance = abs(currentParticle.global_position.distance_to(neighbor.global_position))
-			if distance >= smoothing_radius: continue
-			var direction = Vector3.ZERO
-			if distance>0:
-				direction = currentParticle.global_position.direction_to(neighbor.global_position)
-			else:
-				while direction == Vector3.ZERO:
-					direction = Vector3(randf() - 0.5, randf() - 0.5, randf() - 0.5).normalized()
-			var slope:float = _smoothing_function_derivative2(smoothing_radius, distance)
-			var density= max(neighbor.density, 0.0001)
-			var sharedPressure= _Shared_Pressure(density, currentParticle.density)
-			var CurrentPressure= sharedPressure * direction * slope * mass / density
-			PressureForce+= CurrentPressure
-	return PressureForce
-
-func viscosity_smoothing_function(distance, smoothing_radius):
-	return 12/(PI*pow(smoothing_radius,4))
+				
+# Discrete Fluid Equations ------------------
+func Calculate_Density(i: int) -> float:
+	var density: float = 0.0
+	var pi = positions[i]
+	const mass: float = 1.0
 	
+	var start = neighbor_offsets[i]
+	var end = neighbor_offsets[i + 1]
+	for neighborIndex in range(start, end):
+		var d = pi.distance_to(positions[neighbor_indices[neighborIndex]])
+		density += mass * _smoothing_function2(smoothing_radius, d)
+	return density
 
-func Calculate_Viscosity_Force(currentParticle:Particle3D):
-	var viscosityForce:Vector3 = Vector3.ZERO
-	var hash:int
-	var neighbor
-	var dst:float
-	for grid in EffectiveGridPositions:
-		grid+=currentParticle.global_position
-		hash= HashPosition(grid)
-		for neighborID in hashParticles[hash]:
-			if neighborID==currentParticle.id: continue
-			neighbor=allParticles[neighborID]
-			dst = currentParticle.global_position.distance_to(neighbor.global_position)
-			if dst>smoothing_radius: continue
-			var influence = viscosity_smoothing_function(dst, smoothing_radius)
-			viscosityForce += (neighbor.velocity-currentParticle.velocity)*influence
-	return viscosityForce * viscocityStrength
-				
-				
+func Calculate_Pressure(i: int) -> Vector3:
+	var force = Vector3.ZERO
+	var pi = positions[i]
+	var di = densities[i]
+	const mass: float = 1.0
+	var start = neighbor_offsets[i]
+	var end = neighbor_offsets[i + 1]
+	for k in range(start, end):
+		var j = neighbor_indices[k]
+		var pj = positions[j]
+		
+		#distance and direction
+		var diff = pj - pi
+		var d = diff.length()
+		var direction: Vector3
+		if d > 0.0001:
+			direction = diff / d
+		else:
+			direction = Vector3(randf() - 0.5, randf() - 0.5, randf() - 0.5).normalized()
+		
+		var slope = _smoothing_function_derivative2(smoothing_radius, d)
+		var dj = max(densities[j], 0.0001)
+		var shared = _Shared_Pressure(dj, di)
+		force += shared * direction * slope * mass / dj
+	return force
+
+
+func Calculate_Viscosity_Force(i: int) -> Vector3:
+	var force = Vector3.ZERO
+	var pi = positions[i]
+	var vi = velocities[i]
+	
+	var start = neighbor_offsets[i]
+	var end = neighbor_offsets[i + 1]
+	for k in range(start, end):
+		var j = neighbor_indices[k]
+		var d = pi.distance_to(positions[j])
+		force += (velocities[j] - vi) * viscosity_smoothing_function(d, smoothing_radius)
+	return force * viscocityStrength
 var avDens = 0
 
 func _process(delta):
@@ -347,6 +390,7 @@ func _process(delta):
 		avg_step_time_sec = 0.1 * elapsed + 0.9 * avg_step_time_sec
 	
 	#visual info
+	_sync_visuals()
 	unhighlight_all()
 	if debug:
 		_draw_velocity_arrows()
@@ -360,50 +404,62 @@ func _process(delta):
 
 func _simulation_step(delta):
 	reHash()
-	avDens = 0
-	for _particle in allParticles:
-		var dens = Calculate_Density(_particle)
-		avDens += dens
-		_particle.density = dens
-	avDens /= allParticles.size()
-	density_EWMA = beta_EWMA * avDens + alpha_EWMA * density_EWMA
-
-	for _particle in allParticles:
-		var pressureForce = Calculate_Pressure(_particle)
-		if _particle.density > 0:
-			_particle.velocity += pressureForce / _particle.density * delta
-
-	for _particle in allParticles:
-		var viscosityForce = Calculate_Viscosity_Force(_particle)
-		if _particle.density > 0:
-			_particle.velocity += viscosityForce / _particle.density * delta
-
-	# Velocity clamp
-	for _particle in allParticles:
-		if _particle.velocity != Vector3.ZERO:
-			if sign(_particle.velocity.x) == 1: _particle.velocity.x = min(_particle.velocity.x, velocity_limit)
-			else: _particle.velocity.x = max(_particle.velocity.x, -velocity_limit)
-			if sign(_particle.velocity.y) == 1: _particle.velocity.y = min(_particle.velocity.y, velocity_limit)
-			else: _particle.velocity.y = max(_particle.velocity.y, -velocity_limit)
-			if sign(_particle.velocity.z) == 1: _particle.velocity.z = min(_particle.velocity.z, velocity_limit)
-			else: _particle.velocity.z = max(_particle.velocity.z, -velocity_limit)
-	attract_repulse_particles()
+	_build_neighbor_lists()
 	
-	for _particleID in range(allParticles.size()):
-		handle_bounds(_particleID, boundary_dim.x, boundary_dim.z, boundary_dim.y, boundary_pos)
-		allParticles[_particleID].velocity += Vector3.DOWN * gravConstant * delta
-		allParticles[_particleID].global_position += allParticles[_particleID].velocity * delta
+	# Density pass
+	avDens = 0.0
+	for i in num_of_particles:
+		densities[i] = Calculate_Density(i)
+		avDens += densities[i]
+	avDens /= num_of_particles
+	density_EWMA = beta_EWMA * avDens + alpha_EWMA * density_EWMA
+	
+	# Pressure pass
+	for i in num_of_particles:
+		if densities[i] > 0:
+			var pressureForce = Calculate_Pressure(i)
+			velocities[i] += pressureForce / densities[i] * delta
+	
+	# Viscosity pass
+	for i in num_of_particles:
+		if densities[i] > 0:
+			var viscosityForce = Calculate_Viscosity_Force(i)
+			velocities[i] += viscosityForce / densities[i] * delta
+	
+	# Velocity Stability Clamp
+	var vmin = -Vector3.ONE * velocity_limit
+	var vmax =  Vector3.ONE * velocity_limit
+	for i in num_of_particles:
+		velocities[i] = velocities[i].clamp(vmin, vmax)
+
+	#iinteraction
+	attract_repulse_particles()
+
+	# bounds, gravity, position
+	var grav_step = Vector3.DOWN * gravConstant * delta
+	for i in num_of_particles:
+		handle_bounds(i, boundary_dim.x, boundary_dim.z, boundary_dim.y, boundary_pos)
+		velocities[i] += grav_step
+		positions[i] += velocities[i] * delta
+
+func _sync_visuals():
+	for i in num_of_particles:
+		allParticles[i].global_position = positions[i]
 
 
 func attract_repulse_particles():
-	if interactData[0]==true:
-		for i in range(allParticles.size()):
-			if allParticles[i].global_position.distance_to(interactData[3]) <= smoothing_radius*interactData[5]:
-				if interactData[1]==true:
-					allParticles[i].velocity+=interactData[4]*allParticles[i].global_position.direction_to(interactData[3])
-				else:
-					allParticles[i].velocity+=-1*interactData[4]*allParticles[i].global_position.direction_to(interactData[3])
-		visuallizeInteract(interactData[3], interactData[1], smoothing_radius*interactData[5])
+	if interactData[0] == true:
+		var target = interactData[3]
+		var radius = smoothing_radius * interactData[5]
+		var strength = interactData[4]
+		if interactData[1] == false:
+			strength = -strength
+		for i in num_of_particles:
+			var diff = target - positions[i]
+			var d = diff.length()
+			if d <= radius and d > 0.0001:
+				velocities[i] += strength * (diff / d)
+		visuallizeInteract(target, interactData[1], radius)
 
 	
 func visuallizeInteract(target_position:Vector3, mode:bool, aoe_radius:float):

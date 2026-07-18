@@ -65,6 +65,8 @@ func _unhandled_input(event):
 					Fluid.Stop_Attract_Repulse()
 				mouse_button_held = false  # Reset on release
 		
+			
+		
 				
 			
 	
@@ -103,6 +105,9 @@ func _process(delta):
 		get_tree().change_scene_to_file("res://scenes/menu.tscn")
 	if selectedTool == "Interact" and mouse_button_held:
 		Fluid.Update_Attract_Repulse(-global_transform.basis.z, global_position)
+	if Input.is_action_just_pressed("Pause"): Fluid.toggle_pause()
+	if Input.is_action_just_pressed("step 1"): Fluid.step(1)
+	if Input.is_action_just_pressed("step 10"): Fluid.step(10)
 
 func _on_tool_margin_container_update_tool(Tool):
 	selectedTool=Tool

@@ -2,6 +2,9 @@
 extends Node3D
 class_name Fluid3D
 
+signal selection_changed(particle_idx: int)
+
+
 @export var tool:bool = false
 @export var debug:bool = false
 
@@ -46,13 +49,13 @@ var num_of_particles:int=0
 var interaction_queue: Array = []
 var selectedParticleIDX:int=-1
 var last_selected_idx: int = -1
+var attract_repulse_distance: float = 0.0				
 var interactData=[false,true,0,Vector3(0,0,0),10,1.5]
 enum InteractionType {
 	SELECT_AT_RAY,       # user clicked to select — provide ray origin + direction
 	CLEAR_SELECTION,     # user clicked empty space
-	ATTRACT_START,       # mouse held, attract mode
-	REPULSE_START,       # mouse held, repulse mode  
-	ATTRACT_REPULSE_UPDATE,  # mouse position/direction changed while held
+	ATTRACT_REPULSE_START, # user clicked to attract/repulse — provide ray origin + direction
+	ATTRACT_REPULSE_UPDATE,  # mouse position/direction changed while held - provide ray origin + direction
 	ATTRACT_REPULSE_STOP,    # mouse released
 }
 
@@ -569,95 +572,120 @@ func _process_interaction_queue(dt: float):
 				_handle_select_at_ray(interaction.ray_origin, interaction.ray_dir)
 			InteractionType.CLEAR_SELECTION:
 				selectedParticleIDX = -1
-			InteractionType.ATTRACT_START:
-				interactData[0] = true
-				interactData[1] = true   # attract mode
-				interactData[3] = interaction.target
-			InteractionType.REPULSE_START:
-				interactData[0] = true
-				interactData[1] = false  # repulse mode
-				interactData[3] = interaction.target
+			InteractionType.ATTRACT_REPULSE_START:
+				_handle_attract_repulse_start(interaction.ray_origin, interaction.ray_dir, interaction.attract)
 			InteractionType.ATTRACT_REPULSE_UPDATE:
-				if interactData[0]:
-					interactData[3] = interaction.target
+				_handle_attract_repulse_update(interaction.ray_origin, interaction.ray_dir)
 			InteractionType.ATTRACT_REPULSE_STOP:
 				interactData[0] = false
+				clear_visualization()
 	interaction_queue.clear()
 	
-	# Attract/repulse is a *continuous* interaction — it applies every step
-	# while active, not just when queued. So it runs here too.
 	if interactData[0]:
 		attract_repulse_particles()
-		
-func Find_And_Select_Particle(viewerPosition: Vector3, dirTo: Vector3):
-	var closest_particleIDX = null
-	for i in num_of_particles:
-		var pi = positions[i]
-		var dirFrom = pi.direction_to(viewerPosition)
-		var distance = pi.distance_to(viewerPosition)
-		var error = 0.3 / distance
-		if closest_particleIDX:
-			var cp = positions[closest_particleIDX]
-			if (dirFrom - dirTo).length() < error and distance < cp.distance_to(viewerPosition):
-				closest_particleIDX = i
-		else:
-			if (dirFrom - dirTo).length() < error: closest_particleIDX = i
-	if closest_particleIDX != null:
-		selectedParticleIDX = closest_particleIDX
-		return allParticles[closest_particleIDX]
-	else:
-		selectedParticleIDX = -1
-		return null
 
-func Find_and_Interact_Point(mode,  viewerPosition:Vector3, dirTo:Vector3,):
-	var closest_particleIDX=null
-	for i in len(allParticles):
-		var dirFrom=allParticles[i].global_position.direction_to(viewerPosition)
-		var distance=allParticles[i].global_position.distance_to(viewerPosition)
-		var error = 0.3/distance
-		if closest_particleIDX:
-			if ((dirFrom)-dirTo).length() < error and distance < allParticles[closest_particleIDX].global_position.distance_to(viewerPosition):
-				closest_particleIDX=i
-		else:
-			if ((dirFrom)-dirTo).length()<error:
-				closest_particleIDX=i
-	if closest_particleIDX:
-		var distanceToInteract = allParticles[closest_particleIDX].global_position.distance_to(viewerPosition)
-		Start_Attract_Repulse(mode, -dirTo, distanceToInteract, viewerPosition)
+func _handle_attract_repulse_start(origin: Vector3, dir: Vector3, attract: bool):
+	var idx = _find_closest_particle_to_ray(origin, dir)
+	if idx != -1:
+		attract_repulse_distance = positions[idx].distance_to(origin)
+	else:
+		attract_repulse_distance = 5.0   # fallback when ray misses
+	interactData[0] = true
+	interactData[1] = attract
+	interactData[3] = origin + (-dir) * attract_repulse_distance
+
+func _handle_attract_repulse_update(origin: Vector3, dir: Vector3):
+	if not interactData[0]: return
+	interactData[3] = origin + (-dir) * attract_repulse_distance
 
 func attract_repulse_particles():
 	if not interactData[0]: return
-	var target = interactData[3]
-	var radius = smoothing_radius * interactData[5]
-	var strength = interactData[4]
+	
+	var target: Vector3 = interactData[3]
+	var radius: float = smoothing_radius * interactData[5]
+	var radius_sq: float = radius * radius
+	var strength: float = interactData[4]
 	if interactData[1] == false:
 		strength = -strength
-
-	for i in num_of_particles:
-		var diff = target - positions[i]
-		var d = diff.length()
-		if d <= radius and d > 0.0001:
-			velocities[i] += strength * (diff / d)
-
+	
+	var cell_range: int = int(ceil(radius / smoothing_radius))
+	var checked_buckets: Dictionary = {}
+	
+	for dx in range(-cell_range, cell_range + 1):
+		for dy in range(-cell_range, cell_range + 1):
+			for dz in range(-cell_range, cell_range + 1):
+				var offset = Vector3(dx, dy, dz) * smoothing_radius
+				var h = HashPosition(target + offset)
+				if h in checked_buckets: continue
+				if h >= hashParticles.size(): continue
+				checked_buckets[h] = true
+				
+				for pid in hashParticles[h]:
+					var diff = target - positions[pid]
+					var d_sq = diff.length_squared()
+					if d_sq < radius_sq and d_sq > 0.00000001:
+						var d = sqrt(d_sq)
+						velocities[pid] += strength * (diff / d)
+	
 	visuallizeInteract(target, interactData[1], radius)
 
-func Start_Attract_Repulse(mode:bool, lookDir:Vector3, distanceTo:float, lookingFrom:Vector3):
-	interactData[0]=true
-	interactData[1]=mode
-	interactData[2]=distanceTo
-	interactData[3]=lookDir*distanceTo+lookingFrom
-	attract_repulse_particles()
-	pass # Replace with function body.
+func _find_closest_particle_to_ray(origin: Vector3, dir: Vector3) -> int:
+	var closest_idx: int = -1
+	var closest_dist: float = INF
+	for i in num_of_particles:
+		var pi = positions[i]
+		var dirFrom = pi.direction_to(origin)
+		var distance = pi.distance_to(origin)
+		var error = 0.3 / distance
+		if (dirFrom - dir).length() < error and distance < closest_dist:
+			closest_idx = i
+			closest_dist = distance
+	return closest_idx
 
-func Stop_Attract_Repulse():
-	interactData[0]=false
-	clear_visualization()
-	pass # Replace with function body.
+func _handle_select_at_ray(origin: Vector3, dir: Vector3):
+	var idx = _find_closest_particle_to_ray(origin, dir)
+	if idx != -1:
+		selectedParticleIDX = idx
+		selection_changed.emit(idx)
+	else:
+		selectedParticleIDX = -1
+		selection_changed.emit(-1)
 
-func Update_Attract_Repulse(lookingAt:Vector3, lookingFrom:Vector3):
-	interactData[3]=lookingAt*interactData[2]+lookingFrom
-	pass # Replace with function body.
+func _compute_interact_target_or_null(origin: Vector3, dir: Vector3):
+	var idx = _find_closest_particle_to_ray(origin, dir)
+	if idx == -1:
+		return null
+	return origin + (-dir) * positions[idx].distance_to(origin)
 
+
+# ====== Public API ========
+func queue_interaction(interaction: Dictionary):
+	if interaction.type == InteractionType.ATTRACT_REPULSE_UPDATE:
+		for i in interaction_queue.size():
+			if interaction_queue[i].type == InteractionType.ATTRACT_REPULSE_UPDATE:
+				interaction_queue[i] = interaction
+				return
+	interaction_queue.append(interaction)
+
+func pause():
+	play_state = PlayState.PAUSED
+
+func resume():
+	play_state = PlayState.PLAYING
+
+func toggle_pause():
+	if play_state == PlayState.PLAYING:
+		pause()
+	else:
+		resume()
+
+func step(count: int = 1):
+	queued_step_count += count
+
+func print_particle_debug(i: int):
+	print("Particle %d: pos=%s vel=%s density=%.3f speed=%.3f" % [
+		i, positions[i], velocities[i], densities[i], velocities[i].length()
+	])
 
 #===== Visualization ======
 func visuallizeInteract(target_position:Vector3, mode:bool, aoe_radius:float):
@@ -758,31 +786,6 @@ func clear_visualization():
 	if mesh_instance_spheres and mesh_instance_spheres.mesh:
 		mesh_instance_spheres.mesh.clear_surfaces()
 
-
-# ====== Public API ========
-func queue_interaction(interaction: Dictionary):
-	interaction_queue.append(interaction)
-
-func pause():
-	play_state = PlayState.PAUSED
-
-func resume():
-	play_state = PlayState.PLAYING
-
-func toggle_pause():
-	if play_state == PlayState.PLAYING:
-		pause()
-	else:
-		resume()
-
-func step(count: int = 1):
-	queued_step_count += count
-
-func print_particle_debug(i: int):
-	print("Particle %d: pos=%s vel=%s density=%.3f speed=%.3f" % [
-		i, positions[i], velocities[i], densities[i], velocities[i].length()
-	])
-
 #========= debug functions =====
 func _draw_velocity_arrows():
 	var arrow_length_multiplier = 0.1  # Scale velocities for visibility
@@ -832,11 +835,6 @@ func drawVector(vector:Vector3, Position:Vector3, Scale:int):
 		material.albedo_color = Color.BLUE
 		immediate_mesh.surface_set_material(0, material)
 	mesh_instance_debug_arrow.mesh=immediate_mesh
-
-
-func unhighlight_all():
-	for particle in allParticles:
-		particle.deselect()
 
 func highlight_first_populated_grid():
 	if populatedGrid==null:

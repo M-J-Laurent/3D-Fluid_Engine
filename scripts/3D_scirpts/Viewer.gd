@@ -22,15 +22,24 @@ var gravity = ProjectSettings.get_setting("physics/3d/default_gravity")
 
 func _ready():
 	Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
+	Fluid.selection_changed.connect(_on_selection_changed)
 	pass
 	
 
 func SelectParticle():
-	var SelectedParticle:Particle3D=Fluid.Find_And_Select_Particle(global_position, global_transform.basis.z)
-	selectLabels.Show_Particle_Data(SelectedParticle)
+	Fluid.queue_interaction({
+		"type": Fluid.InteractionType.SELECT_AT_RAY,
+		"ray_origin": global_position,
+		"ray_dir": global_transform.basis.z
+	})
 
-func InteractWithParticles(mode:bool):
-	Fluid.Find_and_Interact_Point(mode, global_position, global_transform.basis.z)
+func InteractWithParticles(attract: bool):
+	Fluid.queue_interaction({
+		"type": Fluid.InteractionType.ATTRACT_REPULSE_START,
+		"ray_origin": global_position,
+		"ray_dir": global_transform.basis.z,
+		"attract": attract
+	})
 
 #
 func _unhandled_input(event):
@@ -51,7 +60,7 @@ func _unhandled_input(event):
 					
 			if event.is_released():
 				if selectedTool == "Interact":
-					Fluid.Stop_Attract_Repulse()
+					Fluid.queue_interaction({ "type": Fluid.InteractionType.ATTRACT_REPULSE_STOP})
 				mouse_button_held = false  # Reset on release
 
 		elif event.get_button_index() == 2:  # Right mouse button
@@ -62,14 +71,11 @@ func _unhandled_input(event):
 						
 			if event.is_released():
 				if selectedTool == "Interact":
-					Fluid.Stop_Attract_Repulse()
+					Fluid.queue_interaction({ "type": Fluid.InteractionType.ATTRACT_REPULSE_STOP})
 				mouse_button_held = false  # Reset on release
 		
 			
-		
-				
-			
-	
+
 func _physics_process(delta):
 	var move_direction := Vector3.ZERO
 	move_direction.x= Input.get_action_strength("right") - Input.get_action_strength("left")
@@ -104,7 +110,11 @@ func _process(delta):
 	if Input.is_action_just_pressed("menu"):
 		get_tree().change_scene_to_file("res://scenes/menu.tscn")
 	if selectedTool == "Interact" and mouse_button_held:
-		Fluid.Update_Attract_Repulse(-global_transform.basis.z, global_position)
+		Fluid.queue_interaction({
+		"type": Fluid.InteractionType.ATTRACT_REPULSE_UPDATE,
+		"ray_origin": global_position,
+		"ray_dir": global_transform.basis.z
+		})
 	if Input.is_action_just_pressed("Pause"): Fluid.toggle_pause()
 	if Input.is_action_just_pressed("step 1"): Fluid.step(1)
 	if Input.is_action_just_pressed("step 10"): Fluid.step(10)
@@ -112,6 +122,11 @@ func _process(delta):
 func _on_tool_margin_container_update_tool(Tool):
 	selectedTool=Tool
 	pass
-	
+
+func _on_selection_changed(particle_idx: int):
+	if particle_idx == -1:
+		selectLabels.Show_Particle_Data(null)
+	else:
+		selectLabels.Show_Particle_Data(Fluid.allParticles[particle_idx])
 	
 	

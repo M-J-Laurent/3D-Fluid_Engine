@@ -9,6 +9,8 @@ enum PlayState { PLAYING, PAUSED }
 var play_state: PlayState = PlayState.PLAYING
 var queued_step_count: int = 0
 
+@export var physics_hz: int = 60
+@export var enable_interpolation: bool = true
 enum SubstepMode { PERFORMANCE, QUALITY }
 @export var substep_mode: SubstepMode = SubstepMode.PERFORMANCE
 @export var min_fps: float = 30.0           # QUALITY mode: target FPS floor
@@ -17,7 +19,6 @@ enum SubstepMode { PERFORMANCE, QUALITY }
 @export var max_substeps: int = 32          # hard ceiling — prevents death spirals
 @export var min_delta_fps: float = 15.0     # absolute floor; below this we slow-mo
 @export var quality_budget_fraction: float = 0.8  # leave headroom for rendering
-
 var avg_step_time_sec: float = 0.001 # measured cost of a single sim step, EWMA-smoothed
 
 var rng := RandomNumberGenerator.new()
@@ -28,6 +29,9 @@ var positions: PackedVector3Array = []
 var velocities: PackedVector3Array = []
 var densities: PackedFloat32Array = []
 var particle_cells: PackedInt32Array = []
+var prev_positions: PackedVector3Array = []
+var xsph_velocity_correction: PackedVector3Array = []
+var selected_neighbor_ids: Array = []
 #spactial hash
 var hashParticles=[]
 #sparse arrays
@@ -37,21 +41,26 @@ var neighbor_offsets: PackedInt32Array = []
 var allParticles:Array[Particle3D]=[]
 
 var num_of_particles:int=0
+
+# Interactions
+var interaction_queue: Array = []
 var selectedParticleIDX:int=-1
+var last_selected_idx: int = -1
 var interactData=[false,true,0,Vector3(0,0,0),10,1.5]
-var InteractData={
-	"IS_ACTIVE":false,
-	"IS_REPEL":true,
-	"unkown":0,
-	"unkown1":Vector3(0,0,0),
-	"unkown2":10,
-	"unkown3":1.5
-	}
+enum InteractionType {
+	SELECT_AT_RAY,       # user clicked to select — provide ray origin + direction
+	CLEAR_SELECTION,     # user clicked empty space
+	ATTRACT_START,       # mouse held, attract mode
+	REPULSE_START,       # mouse held, repulse mode  
+	ATTRACT_REPULSE_UPDATE,  # mouse position/direction changed while held
+	ATTRACT_REPULSE_STOP,    # mouse released
+}
+
 
 @export var order_of_inacuracy= 27
 var dampMultiplier:float = 0.9
 var target_density:float = 1.5
-var pressureMultiplier:float = 15
+var pressureMultiplier:float = 14
 var viscocityStrength:float = 0.01
 var target_viscosity:float = 1
 var smoothing_rad_mult:float = 4
@@ -110,27 +119,8 @@ var mesh_instance_spheres
 var mesh_instance_debug_arrow
 
 
-	
-var selected_neighbor_ids: Array = []
 
-func _update_selection_visuals():
-	if selectedParticleIDX == -1:
-		for nid in selected_neighbor_ids:
-			allParticles[nid].set_highlight_state(Particle3D.HighlightState.NORMAL)
-		selected_neighbor_ids.clear()
-		return
-	var current_neighbors = _get_cached_neighbors(selectedParticleIDX)
-	# Clear neighbors that left the selection
-	for old_nid in selected_neighbor_ids:
-		if old_nid not in current_neighbors and old_nid != selectedParticleIDX:
-			allParticles[old_nid].set_highlight_state(Particle3D.HighlightState.NORMAL)
-	# Mark new neighbors
-	for new_nid in current_neighbors:
-		if new_nid != selectedParticleIDX:
-			allParticles[new_nid].set_highlight_state(Particle3D.HighlightState.NEIGHBOR)
-	# Ensure the selected particle keeps its state
-	allParticles[selectedParticleIDX].set_highlight_state(Particle3D.HighlightState.SELECTED)
-	selected_neighbor_ids = current_neighbors
+
 
 # Hashing functions ==============
 func _get_cached_neighbors(i: int) -> Array:
@@ -153,6 +143,7 @@ func _compute_neighbors(i: int) -> Array:
 				if pid != i and not neighbors.has(pid):
 					neighbors.append(pid)
 	return neighbors
+
 
 func HashPosition(Position:Vector3):
 	var CellX:int=abs(int(Position.x/smoothing_radius))
@@ -190,13 +181,14 @@ func _build_neighbor_lists():
 					if write_head >= neighbor_indices.size():
 						neighbor_indices.resize(neighbor_indices.size() * 2)
 					neighbor_indices[write_head] = j
-					write_head += 1
+					write_head += 1		
 	neighbor_offsets[num_of_particles] = write_head
 	neighbor_indices.resize(write_head)
 
 
 # Called when the node enters the scene tree for the first time.
 func _ready():
+	Engine.physics_ticks_per_second = physics_hz
 	print(molecules_per_CubicMeter_accuratepart)
 	print(CubicMeter_per_molecule_accuratepart)
 	
@@ -241,9 +233,11 @@ func _generate_water(l,w,h, _position):
 	
 	# Flat sim state
 	positions.resize(num_of_particles)
-	velocities.resize(num_of_particles)   # zero-initialized
-	densities.resize(num_of_particles)    # zero-initialized
-	particle_cells.resize(num_of_particles)    # zero-initialized
+	velocities.resize(num_of_particles)
+	densities.resize(num_of_particles)
+	particle_cells.resize(num_of_particles)
+	prev_positions.resize(num_of_particles)
+	xsph_velocity_correction.resize(num_of_particles)
 	# Spatial hash buckets
 	hashParticles.resize(8 * num_of_particles + 8)
 	for i in hashParticles.size():
@@ -268,8 +262,7 @@ func _generate_water(l,w,h, _position):
 		allParticles.append(cur_particle)
 		allParticles[i].owner = Fowner
 		add_child(cur_particle)
-		
-		
+
 func handle_bounds(i: int, l, w, h, _position):
 	var pos = positions[i]
 	var vel = velocities[i]
@@ -371,18 +364,18 @@ func Calculate_Pressure(i: int) -> Vector3:
 		#distance and direction
 		var diff = pj - pi
 		var d = diff.length()
+		var d_safe = max(d, smoothing_radius * 0.01)
 		var direction: Vector3
 		if d > 0.0001:
 			direction = diff / d
 		else:
 			direction = Vector3(randf() - 0.5, randf() - 0.5, randf() - 0.5).normalized()
 		
-		var slope = _smoothing_function_derivative2(smoothing_radius, d)
+		var slope = _smoothing_function_derivative2(smoothing_radius, d_safe)
 		var dj = max(densities[j], 0.0001)
 		var shared = _Shared_Pressure(dj, di)
 		force += shared * direction * slope * mass / dj
 	return force
-
 
 func Calculate_Viscosity_Force(i: int) -> Vector3:
 	var force = Vector3.ZERO
@@ -397,19 +390,39 @@ func Calculate_Viscosity_Force(i: int) -> Vector3:
 		force += (velocities[j] - vi) * viscosity_smoothing_function(d, smoothing_radius)
 	return force * viscocityStrength
 
+
+func _apply_xsph(dt: float):
+	var epsilon = 0.3  # XSPH strength
+	
+	for i in num_of_particles:
+		var correction = Vector3.ZERO
+		var pi = positions[i]
+		var vi = velocities[i]
+		var start = neighbor_offsets[i]
+		var end = neighbor_offsets[i + 1]
+		for k in range(start, end):
+			var j = neighbor_indices[k]
+			var d = pi.distance_to(positions[j])
+			var w = _smoothing_function2(smoothing_radius, d)
+			var dj = max(densities[j], 0.0001)
+			correction += (velocities[j] - vi) * w / dj
+		xsph_velocity_correction[i] = correction * epsilon
+
 var avDens: float = 0.0
-func _process(delta):
+var physics_tick_count: int = 0
+func _physics_process(delta):
+	# delta is CONSTANT here — always 1.0 / physics_hz. No jitter.
 	if not (tool or not Engine.is_editor_hint()): return
 	if len(hashParticles) == 0: return
-	
+	physics_tick_count += 1
 	var sub_delta: float
 	var substeps: int
 	
 	if play_state == PlayState.PLAYING:
-		delta = min(delta, 1.0 / min_delta_fps)
+		# No delta cap needed — delta is fixed by _physics_process
 		var stability_dt = cfl_safety * smoothing_radius / max(velocity_limit, 0.001)
 		var substeps_for_stability: int = int(ceil(delta / stability_dt))
-
+		
 		match substep_mode:
 			SubstepMode.PERFORMANCE:
 				substeps = substeps_for_stability
@@ -417,33 +430,52 @@ func _process(delta):
 				var frame_budget = quality_budget_fraction / min_fps
 				var substeps_for_fps: int = int(floor(frame_budget / max(avg_step_time_sec, 0.0001)))
 				substeps = max(substeps_for_stability, substeps_for_fps)
+		
 		substeps = clamp(substeps, 1, max_substeps)
 		sub_delta = delta / substeps
 	else:
-		# Paused — only advance if user queued steps
+		# Paused
 		if queued_step_count == 0:
-			_sync_visuals()
-			_update_selection_visuals()
 			return
 		substeps = queued_step_count
 		queued_step_count = 0
 		sub_delta = cfl_safety * smoothing_radius / max(velocity_limit, 0.001)
+	
+	# Save state BEFORE the sim advances — needed for interpolation
+	if prev_positions.size() != positions.size():
+		prev_positions.resize(positions.size())
+	for i in num_of_particles:
+		prev_positions[i] = positions[i]
 	
 	for i in substeps:
 		var t0 = Time.get_ticks_usec()
 		_simulation_step(sub_delta)
 		var elapsed = (Time.get_ticks_usec() - t0) / 1_000_000.0
 		avg_step_time_sec = 0.1 * elapsed + 0.9 * avg_step_time_sec
-	
-	_sync_visuals()
+
+
+func _process(_delta):
+	# Runs every render frame, may run more/less often than _physics_process.
+	# Only responsible for visuals — never touches sim state.
+	if not (tool or not Engine.is_editor_hint()): return
+	if len(positions) == 0: return
+	if Engine.get_process_frames() % 60 == 0:
+		var max_speed = 0.0
+		for v in velocities:
+			max_speed = max(max_speed, v.length())
+		print("max speed: %.2f" % max_speed)
+	_sync_visuals_interpolated()
 	_update_selection_visuals()
-
-
-
-
-func _simulation_step(dt: float):
-	# Given dt, advance the simulation by dt time
 	
+	if debug:
+		_draw_velocity_arrows()
+		highlight_first_populated_grid()
+
+
+
+# Given dt, advance the simulation by dt time
+func _simulation_step(dt: float):
+	_process_interaction_queue(dt)
 	reHash()
 	_build_neighbor_lists()
 
@@ -459,7 +491,8 @@ func _simulation_step(dt: float):
 	for i in num_of_particles:
 		if densities[i] > 0:
 			var pressureForce = Calculate_Pressure(i)
-			velocities[i] += pressureForce / densities[i] * dt
+			var safe_density = max(densities[i], target_density * 0.1)
+			velocities[i] += pressureForce / safe_density * dt
 
 	# Viscosity pass
 	for i in num_of_particles:
@@ -467,11 +500,14 @@ func _simulation_step(dt: float):
 			var viscosityForce = Calculate_Viscosity_Force(i)
 			velocities[i] += viscosityForce / densities[i] * dt
 	
+	_apply_xsph(dt)
+	
 	# Velocity clamp
-	var vmin = -Vector3.ONE * velocity_limit
-	var vmax =  Vector3.ONE * velocity_limit
 	for i in num_of_particles:
-		velocities[i] = velocities[i].clamp(vmin, vmax)
+		var v = velocities[i]
+		var speed_sq = v.length_squared()
+		if speed_sq > velocity_limit * velocity_limit:
+			velocities[i] = v * (velocity_limit / sqrt(speed_sq))
 	
 	# Interactions
 	attract_repulse_particles()
@@ -481,14 +517,114 @@ func _simulation_step(dt: float):
 	for i in num_of_particles:
 		handle_bounds(i, boundary_dim.x, boundary_dim.z, boundary_dim.y, boundary_pos)
 		velocities[i] += grav_step
-		positions[i] += velocities[i] * dt
+		positions[i] += (velocities[i] + xsph_velocity_correction[i]) * dt
+
+#Visual Updates
+func _update_selection_visuals():
+	# Clear previously selected particle if selection changed or was cleared
+	if last_selected_idx != -1 and last_selected_idx != selectedParticleIDX:
+		allParticles[last_selected_idx].set_highlight_state(Particle3D.HighlightState.NORMAL)
+	
+	if selectedParticleIDX == -1:
+		for nid in selected_neighbor_ids:
+			allParticles[nid].set_highlight_state(Particle3D.HighlightState.NORMAL)
+		selected_neighbor_ids.clear()
+		last_selected_idx = -1
+		return
+	
+	var current_neighbors = _get_cached_neighbors(selectedParticleIDX)
+	
+	for old_nid in selected_neighbor_ids:
+		if old_nid not in current_neighbors and old_nid != selectedParticleIDX:
+			allParticles[old_nid].set_highlight_state(Particle3D.HighlightState.NORMAL)
+	
+	for new_nid in current_neighbors:
+		if new_nid != selectedParticleIDX:
+			allParticles[new_nid].set_highlight_state(Particle3D.HighlightState.NEIGHBOR)
+	
+	allParticles[selectedParticleIDX].set_highlight_state(Particle3D.HighlightState.SELECTED)
+	
+	selected_neighbor_ids = current_neighbors
+	last_selected_idx = selectedParticleIDX
 
 func _sync_visuals():
 	for i in num_of_particles:
 		allParticles[i].global_position = positions[i]
 
+func _sync_visuals_interpolated():
+	if not enable_interpolation or prev_positions.size() != positions.size() or play_state == PlayState.PAUSED:
+		for i in num_of_particles:
+			allParticles[i].global_position = positions[i]
+		return
+	
+	var t = Engine.get_physics_interpolation_fraction()
+	for i in num_of_particles:
+		allParticles[i].global_position = prev_positions[i].lerp(positions[i], t)
 
 # ======= Interactions =============
+func _process_interaction_queue(dt: float):
+	for interaction in interaction_queue:
+		match interaction.type:
+			InteractionType.SELECT_AT_RAY:
+				_handle_select_at_ray(interaction.ray_origin, interaction.ray_dir)
+			InteractionType.CLEAR_SELECTION:
+				selectedParticleIDX = -1
+			InteractionType.ATTRACT_START:
+				interactData[0] = true
+				interactData[1] = true   # attract mode
+				interactData[3] = interaction.target
+			InteractionType.REPULSE_START:
+				interactData[0] = true
+				interactData[1] = false  # repulse mode
+				interactData[3] = interaction.target
+			InteractionType.ATTRACT_REPULSE_UPDATE:
+				if interactData[0]:
+					interactData[3] = interaction.target
+			InteractionType.ATTRACT_REPULSE_STOP:
+				interactData[0] = false
+	interaction_queue.clear()
+	
+	# Attract/repulse is a *continuous* interaction — it applies every step
+	# while active, not just when queued. So it runs here too.
+	if interactData[0]:
+		attract_repulse_particles()
+		
+func Find_And_Select_Particle(viewerPosition: Vector3, dirTo: Vector3):
+	var closest_particleIDX = null
+	for i in num_of_particles:
+		var pi = positions[i]
+		var dirFrom = pi.direction_to(viewerPosition)
+		var distance = pi.distance_to(viewerPosition)
+		var error = 0.3 / distance
+		if closest_particleIDX:
+			var cp = positions[closest_particleIDX]
+			if (dirFrom - dirTo).length() < error and distance < cp.distance_to(viewerPosition):
+				closest_particleIDX = i
+		else:
+			if (dirFrom - dirTo).length() < error: closest_particleIDX = i
+	if closest_particleIDX != null:
+		selectedParticleIDX = closest_particleIDX
+		return allParticles[closest_particleIDX]
+	else:
+		selectedParticleIDX = -1
+		return null
+
+func Find_and_Interact_Point(mode,  viewerPosition:Vector3, dirTo:Vector3,):
+	var closest_particleIDX=null
+	for i in len(allParticles):
+		var dirFrom=allParticles[i].global_position.direction_to(viewerPosition)
+		var distance=allParticles[i].global_position.distance_to(viewerPosition)
+		var error = 0.3/distance
+		if closest_particleIDX:
+			if ((dirFrom)-dirTo).length() < error and distance < allParticles[closest_particleIDX].global_position.distance_to(viewerPosition):
+				closest_particleIDX=i
+		else:
+			if ((dirFrom)-dirTo).length()<error:
+				closest_particleIDX=i
+	if closest_particleIDX:
+		var distanceToInteract = allParticles[closest_particleIDX].global_position.distance_to(viewerPosition)
+		Start_Attract_Repulse(mode, -dirTo, distanceToInteract, viewerPosition)
+
 func attract_repulse_particles():
 	if not interactData[0]: return
 	var target = interactData[3]
@@ -517,7 +653,6 @@ func Stop_Attract_Repulse():
 	interactData[0]=false
 	clear_visualization()
 	pass # Replace with function body.
-
 
 func Update_Attract_Repulse(lookingAt:Vector3, lookingFrom:Vector3):
 	interactData[3]=lookingAt*interactData[2]+lookingFrom
@@ -625,6 +760,9 @@ func clear_visualization():
 
 
 # ====== Public API ========
+func queue_interaction(interaction: Dictionary):
+	interaction_queue.append(interaction)
+
 func pause():
 	play_state = PlayState.PAUSED
 
@@ -640,43 +778,10 @@ func toggle_pause():
 func step(count: int = 1):
 	queued_step_count += count
 
-func Find_And_Select_Particle(viewerPosition: Vector3, dirTo: Vector3):
-	var closest_particleIDX = null
-	for i in num_of_particles:
-		var pi = positions[i]
-		var dirFrom = pi.direction_to(viewerPosition)
-		var distance = pi.distance_to(viewerPosition)
-		var error = 0.3 / distance
-		if closest_particleIDX:
-			var cp = positions[closest_particleIDX]
-			if (dirFrom - dirTo).length() < error and distance < cp.distance_to(viewerPosition):
-				closest_particleIDX = i
-		else:
-			if (dirFrom - dirTo).length() < error: closest_particleIDX = i
-	if closest_particleIDX != null:
-		selectedParticleIDX = closest_particleIDX
-		return allParticles[closest_particleIDX]
-	else:
-		selectedParticleIDX = -1
-		return null
-
-func Find_and_Interact_Point(mode,  viewerPosition:Vector3, dirTo:Vector3,):
-	var closest_particleIDX=null
-	for i in len(allParticles):
-		var dirFrom=allParticles[i].global_position.direction_to(viewerPosition)
-		var distance=allParticles[i].global_position.distance_to(viewerPosition)
-		var error = 0.3/distance
-		if closest_particleIDX:
-			if ((dirFrom)-dirTo).length() < error and distance < allParticles[closest_particleIDX].global_position.distance_to(viewerPosition):
-				closest_particleIDX=i
-		else:
-			if ((dirFrom)-dirTo).length()<error:
-				closest_particleIDX=i
-	if closest_particleIDX:
-		var distanceToInteract = allParticles[closest_particleIDX].global_position.distance_to(viewerPosition)
-		Start_Attract_Repulse(mode, -dirTo, distanceToInteract, viewerPosition)
-
-
+func print_particle_debug(i: int):
+	print("Particle %d: pos=%s vel=%s density=%.3f speed=%.3f" % [
+		i, positions[i], velocities[i], densities[i], velocities[i].length()
+	])
 
 #========= debug functions =====
 func _draw_velocity_arrows():

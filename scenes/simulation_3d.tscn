@@ -97,6 +97,8 @@ shadow_enabled = true
 unique_name_in_owner = true
 script = ExtResource("5_i0cf2")
 debug = true
+physics_hz = null
+enable_interpolation = null
 
 [node name="Viewer3D" type="CharacterBody3D" parent="SubViewportContainer/SubViewport/Simulation3D"]
 unique_name_in_owner = true

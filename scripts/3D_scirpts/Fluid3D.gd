@@ -49,7 +49,10 @@ var num_of_particles:int=0
 var interaction_queue: Array = []
 var selectedParticleIDX:int=-1
 var last_selected_idx: int = -1
-var attract_repulse_distance: float = 0.0				
+var attract_repulse_distance: float = 0.0
+var _last_viz_target: Vector3 = Vector3.INF
+var _last_viz_radius: float = -1.0
+var _last_viz_mode: bool = false
 var interactData=[false,true,0,Vector3(0,0,0),10,1.5]
 enum InteractionType {
 	SELECT_AT_RAY,       # user clicked to select — provide ray origin + direction
@@ -469,6 +472,7 @@ func _process(_delta):
 		print("max speed: %.2f" % max_speed)
 	_sync_visuals_interpolated()
 	_update_selection_visuals()
+	_update_interact_visualization()
 	
 	if debug:
 		_draw_velocity_arrows()
@@ -523,6 +527,27 @@ func _simulation_step(dt: float):
 		positions[i] += (velocities[i] + xsph_velocity_correction[i]) * dt
 
 #Visual Updates
+func _update_interact_visualization():
+	if not interactData[0]:
+		# Only clear if we were showing something
+		if _last_viz_radius >= 0:
+			clear_visualization()
+			_last_viz_radius = -1.0
+		return
+	
+	var target: Vector3 = interactData[3]
+	var radius: float = smoothing_radius * interactData[5]
+	var mode: bool = interactData[1]
+	
+	# Only regenerate mesh if something visible changed
+	if target == _last_viz_target and radius == _last_viz_radius and mode == _last_viz_mode:
+		return
+	
+	visuallizeInteract(target, mode, radius)
+	_last_viz_target = target
+	_last_viz_radius = radius
+	_last_viz_mode = mode
+
 func _update_selection_visuals():
 	# Clear previously selected particle if selection changed or was cleared
 	if last_selected_idx != -1 and last_selected_idx != selectedParticleIDX:
@@ -578,7 +603,6 @@ func _process_interaction_queue(dt: float):
 				_handle_attract_repulse_update(interaction.ray_origin, interaction.ray_dir)
 			InteractionType.ATTRACT_REPULSE_STOP:
 				interactData[0] = false
-				clear_visualization()
 	interaction_queue.clear()
 	
 	if interactData[0]:
@@ -626,8 +650,6 @@ func attract_repulse_particles():
 					if d_sq < radius_sq and d_sq > 0.00000001:
 						var d = sqrt(d_sq)
 						velocities[pid] += strength * (diff / d)
-	
-	visuallizeInteract(target, interactData[1], radius)
 
 func _find_closest_particle_to_ray(origin: Vector3, dir: Vector3) -> int:
 	var closest_idx: int = -1

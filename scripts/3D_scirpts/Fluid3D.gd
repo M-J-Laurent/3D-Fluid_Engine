@@ -65,9 +65,9 @@ enum InteractionType {
 
 @export var order_of_inacuracy= 27
 var dampMultiplier:float = 0.9
-var target_density:float = 1.5
-var pressureMultiplier:float = 14
-var viscocityStrength:float = 0.01
+var target_density:float = 11
+var pressureMultiplier:float = 450
+var viscocityStrength:float = 0.1
 var target_viscosity:float = 1
 var smoothing_rad_mult:float = 4
 var density_EWMA:float = 0
@@ -125,12 +125,11 @@ var mesh_instance_spheres
 var mesh_instance_debug_arrow
 
 #debug
-var _overlap_events: int = 0
 var _max_xsph_correction: float = 0.0
 var _max_xsph_particle: int = -1
 # Track state per particle for change detection
 var _prev_speeds: PackedFloat32Array = []
-
+@export var particle_visual_scale: float = 0.7
 
 # Hashing functions ==============
 func _get_cached_neighbors(i: int) -> Array:
@@ -199,19 +198,17 @@ func _build_neighbor_lists():
 # Called when the node enters the scene tree for the first time.
 func _ready():
 	Engine.physics_ticks_per_second = physics_hz
-	print(molecules_per_CubicMeter_accuratepart)
-	print(CubicMeter_per_molecule_accuratepart)
-	
-	print(inacuracy_multiplier," " ,order_of_inacuracy)
-	
-	print(inacurate_molecules_per_CubicMeter)
-	print(inacurate_CubicMeter_per_molecule)
-	print(pow(inacurate_CubicMeter_per_molecule,-1))
-	print(inacurate_radius)
-	print("smoothing radius ",smoothing_radius)
-	
-	print()
-	print((1.8-inacurate_radius)/2)
+	if debug:
+		print(molecules_per_CubicMeter_accuratepart)
+		print(CubicMeter_per_molecule_accuratepart)
+		print(inacuracy_multiplier," " ,order_of_inacuracy)
+		print(inacurate_molecules_per_CubicMeter)
+		print(inacurate_CubicMeter_per_molecule)
+		print(pow(inacurate_CubicMeter_per_molecule,-1))
+		print(inacurate_radius)
+		print("smoothing radius ",smoothing_radius)
+		print()
+		print((1.8-inacurate_radius)/2)
 	EffectiveGridPositions=[
 		#slice left slice: -y axis
 			Vector3(smoothing_radius,-smoothing_radius,smoothing_radius), Vector3(0,-smoothing_radius,smoothing_radius), Vector3(-smoothing_radius,-smoothing_radius,smoothing_radius),
@@ -297,7 +294,7 @@ func _generate_water(l, w, h, _position):
 					rng.randf_range(-jitter, jitter)
 				)
 				positions[idx] = p
-				var cur = Particle3D.create(p, inacurate_radius, fluidType, boundary_dim, boundary_pos, dampMultiplier, Fowner, idx)
+				var cur = Particle3D.create(p, inacurate_radius*particle_visual_scale, fluidType, boundary_dim, boundary_pos, dampMultiplier, Fowner, idx)
 				allParticles.append(cur)
 				allParticles[idx].owner = Fowner
 				add_child(cur)
@@ -312,7 +309,7 @@ func _generate_water(l, w, h, _position):
 			top_edge.z + rng.randf_range(-w * 0.5 + inacurate_radius, w * 0.5 - inacurate_radius)
 		)
 		positions[idx] = p
-		var cur = Particle3D.create(p, inacurate_radius, fluidType, boundary_dim, boundary_pos, dampMultiplier, Fowner, idx)
+		var cur = Particle3D.create(p, inacurate_radius*particle_visual_scale, fluidType, boundary_dim, boundary_pos, dampMultiplier, Fowner, idx)
 		allParticles.append(cur)
 		allParticles[idx].owner = Fowner
 		add_child(cur)
@@ -349,34 +346,25 @@ func _get_neighbor_ids(particle: Particle3D):
 
 
 #smoothing functions ---------------------
-func _smoothing_function(radius:float, distance:float):
-	distance/=radius
-	radius=1
-	var volume = (PI*pow(radius,5))/10.0
-	var value = max(0,radius-distance)
-	return pow(value,3)/volume
+# Density kernel — Poly6
+func _smoothing_function(radius: float, distance: float):
+	if distance >= radius: return 0.0
+	var scalar = 315.0 / (64.0 * PI * pow(radius, 9))
+	var diff = radius * radius - distance * distance
+	return scalar * pow(diff, 3)
 
-func _smoothing_function2(radius:float, distance:float):
-	if distance >=radius: return 0
-	var volume = (PI*pow(radius,4))/6.0
-	var value = max(0,radius-distance)
-	return pow(value,2)/volume
 
-func _smoothing_function_derivative(radius:float,distance:float):
-	if distance >=radius: return 0
-	distance/=radius
-	radius=1
-	var difference = max(0,radius - distance)
-	var scalar = -30/ (PI * pow(radius,5))
-	return scalar * pow(difference,2)
-	
-func _smoothing_function_derivative2(radius:float, distance:float):
-	if distance >=radius: return 0
-	var difference = max(0,radius - distance)
-	var scalar = -12/ (PI * pow(radius,4))
-	return scalar * pow(difference,1)
+# Pressure kernel gradient — Spiky
+func _smoothing_function_derivative(radius: float, distance: float):
+	if distance >= radius: return 0.0
+	var scalar = -45.0 / (PI * pow(radius, 6))
+	return scalar * pow(radius - distance, 2)
 
-func viscosity_smoothing_function(distance: float, radius: float) -> float:
+
+# Viscosity kernel Laplacian
+func viscosity_smoothing_function(radius: float, distance: float):
+	if distance >= radius: return 0.0
+	return 45.0 / (PI * pow(radius, 6)) * (radius - distance)
 	if distance >= radius: return 0.0
 	return 45.0 / (PI * pow(radius, 6)) * (radius - distance)
 	
@@ -399,13 +387,13 @@ func Calculate_Density(i: int) -> float:
 	var pi = positions[i]
 	const mass: float = 1.0
 	
-	density += mass * _smoothing_function2(smoothing_radius, 0.0)
+	density += mass * _smoothing_function(smoothing_radius, 0.0)
 	
 	var start = neighbor_offsets[i]
 	var end = neighbor_offsets[i + 1]
 	for neighborIndex in range(start, end):
 		var d = pi.distance_to(positions[neighbor_indices[neighborIndex]])
-		density += mass * _smoothing_function2(smoothing_radius, d)
+		density += mass * _smoothing_function(smoothing_radius, d)
 	return density
 
 func Calculate_Pressure(i: int) -> Vector3:
@@ -429,7 +417,7 @@ func Calculate_Pressure(i: int) -> Vector3:
 		else:
 			direction = Vector3(randf() - 0.5, randf() - 0.5, randf() - 0.5).normalized()
 		
-		var slope = _smoothing_function_derivative2(smoothing_radius, d_safe)
+		var slope = _smoothing_function_derivative(smoothing_radius, d_safe)
 		var dj = max(densities[j], 0.0001)
 		var shared = _Shared_Pressure(dj, di)
 		force += shared * direction * slope * mass / dj
@@ -445,7 +433,7 @@ func Calculate_Viscosity_Force(i: int) -> Vector3:
 	for k in range(start, end):
 		var j = neighbor_indices[k]
 		var d = pi.distance_to(positions[j])
-		force += (velocities[j] - vi) * viscosity_smoothing_function(d, smoothing_radius)
+		force += (velocities[j] - vi) * viscosity_smoothing_function(smoothing_radius, d)
 	return force * viscocityStrength
 
 
@@ -462,26 +450,27 @@ func _apply_xsph(dt: float):
 		for k in range(start, end):
 			var j = neighbor_indices[k]
 			var d = pi.distance_to(positions[j])
-			var w = _smoothing_function2(smoothing_radius, d)
+			var w = _smoothing_function(smoothing_radius, d)
 			var dj = max(densities[j], density_floor)
 			correction += (velocities[j] - vi) * w / dj
 		xsph_velocity_correction[i] = correction * epsilon
+		# safety clamp
 		var max_correction = velocity_limit * 0.5   # never more than half the velocity limit
 		var correction_mag_sq = xsph_velocity_correction[i].length_squared()
 		if correction_mag_sq > max_correction * max_correction:
 			xsph_velocity_correction[i] = xsph_velocity_correction[i] * (max_correction / sqrt(correction_mag_sq))
-		var mag = xsph_velocity_correction[i].length()
-		if mag > _max_xsph_correction:
-			_max_xsph_correction = mag
-			_max_xsph_particle = i
+		# Debug tracking
+		if debug:
+			var mag = xsph_velocity_correction[i].length()
+			if mag > _max_xsph_correction:
+				_max_xsph_correction = mag
+				_max_xsph_particle = i
 
 var avDens: float = 0.0
-var physics_tick_count: int = 0
 func _physics_process(delta):
 	# delta is CONSTANT here — always 1.0 / physics_hz. No jitter.
 	if not (tool or not Engine.is_editor_hint()): return
 	if len(hashParticles) == 0: return
-	physics_tick_count += 1
 	var sub_delta: float
 	var substeps: int
 	
@@ -525,24 +514,6 @@ func _process(_delta):
 	# Only responsible for visuals — never touches sim state.
 	if not (tool or not Engine.is_editor_hint()): return
 	if len(positions) == 0: return
-	if Engine.get_process_frames() % 60 == 0:
-		if _max_xsph_particle != -1:
-			var i = _max_xsph_particle
-			var neighbor_count = neighbor_offsets[i+1] - neighbor_offsets[i]
-			print("max xsph: %.3f  particle=%d  density=%.3f  speed=%.3f  neighbors=%d" % [
-				_max_xsph_correction, i, densities[i], velocities[i].length(), neighbor_count
-			])
-		_max_xsph_correction = 0.0
-		_max_xsph_particle = -1
-		var min_n = 999999
-		var max_n = 0
-		var total = 0
-		for i in num_of_particles:
-			var n = neighbor_offsets[i+1] - neighbor_offsets[i]
-			min_n = min(min_n, n)
-			max_n = max(max_n, n)
-			total += n
-		print("neighbors: min=%d avg=%.1f max=%d" % [min_n, float(total) / num_of_particles, max_n])
 	_sync_visuals_interpolated()
 	_update_selection_visuals()
 	_update_interact_visualization()
@@ -550,6 +521,25 @@ func _process(_delta):
 	if debug:
 		_draw_velocity_arrows()
 		highlight_first_populated_grid()
+		
+		if Engine.get_process_frames() % 60 == 0:
+			if _max_xsph_particle != -1:
+				var i = _max_xsph_particle
+				var neighbor_count = neighbor_offsets[i+1] - neighbor_offsets[i]
+				print("max xsph: %.3f  particle=%d  density=%.3f  speed=%.3f  neighbors=%d" % [
+					_max_xsph_correction, i, densities[i], velocities[i].length(), neighbor_count
+				])
+			_max_xsph_correction = 0.0
+			_max_xsph_particle = -1
+			var min_n = 999999
+			var max_n = 0
+			var total = 0
+			for i in num_of_particles:
+				var n = neighbor_offsets[i+1] - neighbor_offsets[i]
+				min_n = min(min_n, n)
+				max_n = max(max_n, n)
+				total += n
+			print("neighbors: min=%d avg=%.1f max=%d" % [min_n, float(total) / num_of_particles, max_n])
 
 
 
@@ -599,16 +589,17 @@ func _simulation_step(dt: float):
 		handle_bounds(i, boundary_dim.x, boundary_dim.z, boundary_dim.y, boundary_pos)
 		velocities[i] += grav_step
 		positions[i] += (velocities[i] + xsph_velocity_correction[i]) * dt
-	for i in num_of_particles:
-		var current_speed = velocities[i].length()
-		var speed_delta = current_speed - _prev_speeds[i]
-		# Flag particles whose speed jumped a lot in one step
-		if speed_delta > 1.5 and velocities[i].y > 2.0:  # gained speed AND moving up
-			var nc = neighbor_offsets[i+1] - neighbor_offsets[i]
-			print("SPIKE particle=%d prev_speed=%.2f new_speed=%.2f vel=%s pos=%s density=%.3f neighbors=%d" % [
-				i, _prev_speeds[i], current_speed, velocities[i], positions[i], densities[i], nc
-			])
-		_prev_speeds[i] = current_speed
+	# debug
+	if debug:
+		for i in num_of_particles:
+			var current_speed = velocities[i].length()
+			var speed_delta = current_speed - _prev_speeds[i]
+			if speed_delta > 1.5 and velocities[i].y > 2.0:
+				var nc = neighbor_offsets[i+1] - neighbor_offsets[i]
+				print("SPIKE particle=%d prev_speed=%.2f new_speed=%.2f vel=%s pos=%s density=%.3f neighbors=%d" % [
+					i, _prev_speeds[i], current_speed, velocities[i], positions[i], densities[i], nc
+				])
+			_prev_speeds[i] = current_speed
 
 #Visual Updates
 func _update_interact_visualization():

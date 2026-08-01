@@ -97,6 +97,7 @@ shadow_enabled = true
 unique_name_in_owner = true
 script = ExtResource("5_i0cf2")
 debug = true
+particle_visual_scale = null
 
 [node name="Viewer3D" type="CharacterBody3D" parent="SubViewportContainer/SubViewport/Simulation3D"]
 unique_name_in_owner = true

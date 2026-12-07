@@ -70,7 +70,11 @@ void FluidSim::build_solver() {
         }
     }
     params_.debug = params_.debug || debug_;
+    for (const auto& ps : runtime_probes_) {
+        if (!find_param_probe(ps.name)) params_.probes.push_back(ps);
+    }
     solver_ = std::make_unique<sph::Solver>(params_);
+    for (auto& pr : solver_->probes.all()) pr.keep_history = false;  // live view: statistics only, bounded memory
     solver_->generate_water();
     driver_ = std::make_unique<sph::RealtimeDriver>(*solver_);
     Engine::get_singleton()->set_physics_ticks_per_second(params_.physics_hz);
@@ -299,6 +303,7 @@ void FluidSim::reset() {
     // Keep runtime overrides from set_param(): rebuild from params_ directly.
     const sph::SimParams keep = params_;
     solver_ = std::make_unique<sph::Solver>(keep);
+    for (auto& pr : solver_->probes.all()) pr.keep_history = false;
     solver_->generate_water();
     driver_ = std::make_unique<sph::RealtimeDriver>(*solver_);
     if (was_paused) driver_->pause();
@@ -323,6 +328,153 @@ bool FluidSim::set_param(const String& key, const String& value) {
 String FluidSim::get_params_text() const { return String(sph::dump_params(params_).c_str()); }
 
 void FluidSim::cycle_color_mode() { color_mode_ = static_cast<ColorMode>((color_mode_ + 1) % 4); }
+
+// ---------------------------------------------------------------------------
+// Probes
+
+sph::ProbeSpec* FluidSim::find_param_probe(const std::string& name) {
+    for (auto& ps : params_.probes)
+        if (ps.name == name) return &ps;
+    return nullptr;
+}
+
+bool FluidSim::add_probe_spec(const sph::ProbeSpec& spec) {
+    if (spec.name.empty() || find_param_probe(spec.name)) {
+        UtilityFunctions::push_error("FluidSim: probe name '", String(spec.name.c_str()), "' is empty or already used");
+        return false;
+    }
+    runtime_probes_.push_back(spec);
+    params_.probes.push_back(spec);
+    if (solver_) {
+        solver_->probes.add(spec);
+        if (sph::Probe* pr = solver_->probes.find(spec.name)) {
+            pr->keep_history = false;
+            pr->next_sample_time = solver_->time;
+        }
+    }
+    return true;
+}
+
+bool FluidSim::add_probe(const String& spec_text) {
+    sph::ProbeSpec spec;
+    std::string err;
+    if (!sph::parse_probe_spec(to_std(spec_text), spec, &err)) {
+        UtilityFunctions::push_error("FluidSim.add_probe: ", String(err.c_str()));
+        return false;
+    }
+    return add_probe_spec(spec);
+}
+
+bool FluidSim::add_point_probe(const String& name, const Vector3& position, double rate_hz) {
+    sph::ProbeSpec spec;
+    spec.name = to_std(name);
+    spec.kind = sph::ProbeKind::POINT;
+    spec.position = to_sph(position);
+    spec.sample_rate_hz = rate_hz;
+    return add_probe_spec(spec);
+}
+
+bool FluidSim::add_box_probe(const String& name, const Vector3& a, const Vector3& b, double rate_hz) {
+    sph::ProbeSpec spec;
+    spec.name = to_std(name);
+    spec.kind = sph::ProbeKind::BOX;
+    spec.box_min = {std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)};
+    spec.box_max = {std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)};
+    spec.position = (spec.box_min + spec.box_max) * 0.5;
+    spec.sample_rate_hz = rate_hz;
+    return add_probe_spec(spec);
+}
+
+bool FluidSim::remove_probe(const String& name) {
+    const std::string n = to_std(name);
+    bool found = false;
+    auto drop = [&](std::vector<sph::ProbeSpec>& v) {
+        for (auto it = v.begin(); it != v.end(); ++it)
+            if (it->name == n) { v.erase(it); found = true; return; }
+    };
+    drop(runtime_probes_);
+    drop(params_.probes);
+    if (solver_) found = solver_->probes.remove(n) || found;
+    return found;
+}
+
+bool FluidSim::has_probe(const String& name) const {
+    const std::string n = to_std(name);
+    for (const auto& ps : params_.probes)
+        if (ps.name == n) return true;
+    return false;
+}
+
+void FluidSim::set_probe_position(const String& name, const Vector3& position) {
+    const std::string n = to_std(name);
+    auto move = [&](sph::ProbeSpec& s) {
+        const sph::Vec3 c = to_sph(position);
+        if (s.kind == sph::ProbeKind::BOX) {
+            const sph::Vec3 half = (s.box_max - s.box_min) * 0.5;
+            s.box_min = c - half;
+            s.box_max = c + half;
+        }
+        s.position = c;
+    };
+    if (sph::ProbeSpec* s = find_param_probe(n)) move(*s);
+    for (auto& s : runtime_probes_)
+        if (s.name == n) move(s);
+    if (solver_)
+        if (sph::Probe* pr = solver_->probes.find(n)) move(pr->spec);
+}
+
+void FluidSim::reset_probe_stats(const String& name) {
+    if (!solver_) return;
+    if (sph::Probe* pr = solver_->probes.find(to_std(name))) pr->reset_stats();
+}
+
+PackedStringArray FluidSim::get_probe_names() const {
+    PackedStringArray out;
+    for (const auto& ps : params_.probes) out.push_back(String(ps.name.c_str()));
+    return out;
+}
+
+Dictionary FluidSim::get_probe(const String& name) const {
+    Dictionary d;
+    if (!solver_) return d;
+    const sph::Probe* pr = solver_->probes.find(to_std(name));
+    if (!pr) return d;
+    const sph::ProbeSample& s = pr->last;
+    d["name"] = name;
+    d["kind"] = String(sph::to_string(pr->spec.kind));
+    d["position"] = to_godot(pr->spec.position);
+    d["samples"] = pr->pressure.n;
+    d["has_sample"] = pr->has_sample;
+    d["time"] = s.time;
+    d["density"] = s.density;
+    d["pressure"] = s.pressure;
+    d["velocity"] = to_godot(s.velocity);
+    d["speed"] = s.velocity.length();
+    d["coverage"] = s.coverage;
+    d["consistency"] = s.consistency;
+    d["particles"] = s.particles;
+    d["mean_density"] = pr->density.mean;
+    d["mean_pressure"] = pr->pressure.mean;
+    d["std_pressure"] = pr->pressure.stddev();
+    d["sem_pressure"] = pr->pressure.std_error();
+    d["min_pressure"] = pr->pressure.n ? pr->pressure.min : 0.0;
+    d["max_pressure"] = pr->pressure.n ? pr->pressure.max : 0.0;
+    d["mean_speed"] = pr->speed.mean;
+    d["mean_coverage"] = pr->coverage.mean;
+    const bool ref = pr->spec.reference != sph::ProbeReference::NONE;
+    d["has_reference"] = ref;
+    if (ref) {
+        d["reference_field"] = String(sph::to_string(pr->spec.reference_field));
+        d["reference"] = s.reference;
+        d["mean_error"] = pr->error.mean;
+        const double field_mean = pr->spec.reference_field == sph::ProbeField::DENSITY    ? pr->density.mean
+                                  : pr->spec.reference_field == sph::ProbeField::PRESSURE ? pr->pressure.mean
+                                                                                           : pr->speed.mean;
+        const double ref_mean = field_mean - pr->error.mean;
+        d["relative_error"] = ref_mean != 0 ? pr->error.mean / std::fabs(ref_mean) : 0.0;
+    }
+    return d;
+}
 
 // ---------------------------------------------------------------------------
 // Data access
@@ -367,6 +519,12 @@ Dictionary FluidSim::get_stats() const {
     d["avg_neighbors"] = stats_.avg_neighbors;
     d["above_domain"] = stats_.above_domain;
     d["non_finite"] = stats_.non_finite;
+    d["max_compression"] = stats_.max_compression;
+    d["mach_number"] = stats_.mach_number;
+    d["energy"] = stats_.kinetic_energy + stats_.potential_energy + stats_.internal_energy;
+    d["top_y"] = stats_.top_y;
+    d["cfl_ratio"] = driver_ ? driver_->cfl_ratio : 0.0;
+    d["probes"] = static_cast<int64_t>(params_.probes.size());
     d["paused"] = is_paused();
     d["color_mode"] = static_cast<int>(color_mode_);
     return d;
@@ -426,6 +584,18 @@ void FluidSim::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_smoothing_radius"), &FluidSim::get_smoothing_radius);
     ClassDB::bind_method(D_METHOD("get_target_density"), &FluidSim::get_target_density);
     ClassDB::bind_method(D_METHOD("get_density_ewma"), &FluidSim::get_density_ewma);
+
+    ClassDB::bind_method(D_METHOD("add_probe", "spec"), &FluidSim::add_probe);
+    ClassDB::bind_method(D_METHOD("add_point_probe", "name", "position", "rate_hz"), &FluidSim::add_point_probe,
+                         DEFVAL(30.0));
+    ClassDB::bind_method(D_METHOD("add_box_probe", "name", "min_corner", "max_corner", "rate_hz"),
+                         &FluidSim::add_box_probe, DEFVAL(30.0));
+    ClassDB::bind_method(D_METHOD("remove_probe", "name"), &FluidSim::remove_probe);
+    ClassDB::bind_method(D_METHOD("has_probe", "name"), &FluidSim::has_probe);
+    ClassDB::bind_method(D_METHOD("set_probe_position", "name", "position"), &FluidSim::set_probe_position);
+    ClassDB::bind_method(D_METHOD("reset_probe_stats", "name"), &FluidSim::reset_probe_stats);
+    ClassDB::bind_method(D_METHOD("get_probe_names"), &FluidSim::get_probe_names);
+    ClassDB::bind_method(D_METHOD("get_probe", "name"), &FluidSim::get_probe);
 
     ADD_SIGNAL(MethodInfo("selection_changed", PropertyInfo(Variant::INT, "particle_idx")));
 

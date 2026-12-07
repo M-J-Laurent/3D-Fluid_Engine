@@ -6,6 +6,7 @@ add_library(sph_core_obj OBJECT
   src/io.cpp
   src/neighbors.cpp
   src/params.cpp
+  src/probes.cpp
   src/solver.cpp
 )
 target_include_directories(sph_core_obj PUBLIC include)
@@ -41,6 +42,9 @@ endif()
 add_executable(sph_run apps/sph_run.cpp)
 target_link_libraries(sph_run PRIVATE sph_core)
 
+add_executable(sph_study apps/sph_study.cpp)
+target_link_libraries(sph_study PRIVATE sph_core)
+
 if(SPH_BUILD_TESTS)
   add_executable(sph_tests tests/test_main.cpp)
   target_link_libraries(sph_tests PRIVATE sph_core)
@@ -51,6 +55,7 @@ if(SPH_BUILD_TESTS)
       neighbors_match_bruteforce isolated_particle_density
       density_uses_per_particle_mass velocity_clamped_by_magnitude
       interaction_queue_coalesces_updates attract_pulls_toward_target params_roundtrip
+      probe_spec_roundtrip running_stat point_probe_interpolation probe_sampling_rate_and_reference
       default_scene_stable deterministic_across_threads)
     add_test(NAME ${t} COMMAND sph_tests ${t})
   endforeach()

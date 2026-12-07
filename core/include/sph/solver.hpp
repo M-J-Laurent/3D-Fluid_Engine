@@ -31,6 +31,7 @@
 #include "sph/kernels.hpp"
 #include "sph/neighbors.hpp"
 #include "sph/params.hpp"
+#include "sph/probes.hpp"
 
 namespace sph {
 
@@ -47,6 +48,19 @@ struct SimStats {
     int max_neighbors = 0;
     int above_domain = 0;  // particles above the box top (no ceiling, so they can escape)
     int non_finite = 0;    // particles with NaN/Inf position or velocity
+
+    // --- Model-error indicators ---
+    real kinetic_energy = 0;    // [J]
+    real potential_energy = 0;  // [J], m g y (relative to y = 0)
+    // Elastic energy stored by compression, sum m e(rho) with e = integral p/rho^2 drho
+    // (Tait, clamped p >= 0). KE + PE + internal should never increase: friction and
+    // artificial viscosity only remove energy. A rise means the numerics add energy.
+    real internal_energy = 0;   // [J]
+    real top_y = 0;             // highest finite fluid particle [m] (free-surface height indicator)
+    // Largest compression max(rho/rho0 - 1). Weakly-compressible SPH stands
+    // in for incompressible water, so this is the compressibility error (~Mach^2).
+    real max_compression = 0;
+    real mach_number = 0;       // max_speed / speed_of_sound; keep < ~0.1
 };
 
 class Solver {
@@ -107,6 +121,14 @@ public:
     std::vector<real> boundary_masses;      // effective mass m_b [kg]
     NeighborList boundary_neighbors;        // per fluid particle: nearby boundary ids
 
+    // --- Sensor probes (sampled during simulation_step at each probe's rate) ---
+    ProbeSet probes;
+    bool add_probe(const ProbeSpec& spec) { return probes.add(spec); }
+    // Samples one probe right now from the current fields (needs a density pass).
+    ProbeSample sample_probe(const ProbeSpec& spec) const;
+    // Free-surface height of the initial still water (used by HYDROSTATIC references).
+    real initial_surface_y() const { return initial_surface_y_; }
+
     real avDens = 0;
     real density_EWMA = 0;
     real time = 0;  // simulated seconds
@@ -125,6 +147,7 @@ public:
     int find_closest_particle_to_ray(const Vec3& origin, const Vec3& dir) const;
 
 private:
+    void sample_due_probes();
     void process_interaction_queue();
     void handle_bounds(int i);
     void resize_state(size_t n);
@@ -146,6 +169,7 @@ private:
     uint64_t rng_state_;
     real particle_mass_ = 0;
     real tait_B_ = 0;
+    real initial_surface_y_ = 0;
 };
 
 // Fluid3D._physics_process: fixed-delta driver with CFL substepping and
@@ -174,6 +198,10 @@ public:
     PlayState play_state = PlayState::PLAYING;
     int queued_step_count = 0;
     real avg_step_time_sec = 0.001;  // EWMA of wall time per substep (QUALITY mode)
+    real last_substep_dt = 0;
+    // last_substep_dt / stability_dt(). > 1 means max_substeps capped the step
+    // and the CFL limit was violated: results are then unreliable.
+    real cfl_ratio = 0;
 
 private:
     Solver& solver_;

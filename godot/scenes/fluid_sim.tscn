@@ -1,7 +1,8 @@
-[gd_scene load_steps=8 format=3]
+[gd_scene load_steps=9 format=3]
 
 [ext_resource type="Script" path="res://scripts/fluid/fluid_viewer.gd" id="1_viewer"]
 [ext_resource type="Script" path="res://scripts/fluid/hud.gd" id="2_hud"]
+[ext_resource type="Script" path="res://scripts/fluid/fluid_probe.gd" id="3_probe"]
 
 [sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_sky"]
 sky_horizon_color = Color(0.64625, 0.65575, 0.67075, 1)
@@ -35,6 +36,23 @@ shadow_enabled = true
 [node name="FluidSim" type="FluidSim" parent="."]
 unique_name_in_owner = true
 config_file = "../configs/default.cfg"
+
+[node name="Probes" type="Node3D" parent="."]
+
+[node name="Deep" type="Node3D" parent="Probes" node_paths=PackedStringArray("fluid")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.45, 0)
+script = ExtResource("3_probe")
+fluid = NodePath("../../FluidSim")
+stats_start_time = 2.0
+reference = 1
+
+[node name="TankFloor" type="Node3D" parent="Probes" node_paths=PackedStringArray("fluid")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.2, -0.55, 0)
+script = ExtResource("3_probe")
+fluid = NodePath("../../FluidSim")
+kind = 1
+box_size = Vector3(1, 0.5, 1)
+stats_start_time = 2.0
 
 [node name="Viewer" type="CharacterBody3D" parent="."]
 unique_name_in_owner = true

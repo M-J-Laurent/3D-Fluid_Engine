@@ -18,6 +18,7 @@
 #include <godot_cpp/classes/standard_material3d.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_float32_array.hpp>
+#include <godot_cpp/variant/packed_string_array.hpp>
 #include <godot_cpp/variant/packed_vector3_array.hpp>
 
 #include "sph/solver.hpp"
@@ -75,6 +76,18 @@ public:
     String get_params_text() const;
     void cycle_color_mode();
 
+    // --- Probes (also usable before the sim starts; kept across reset()) ---
+    // spec uses the config syntax: "name point x y z rate=30 start=2 ref=hydrostatic"
+    bool add_probe(const String& spec);
+    bool add_point_probe(const String& name, const Vector3& position, double rate_hz);
+    bool add_box_probe(const String& name, const Vector3& min_corner, const Vector3& max_corner, double rate_hz);
+    bool remove_probe(const String& name);
+    bool has_probe(const String& name) const;
+    void set_probe_position(const String& name, const Vector3& position);  // box: moves the centre
+    void reset_probe_stats(const String& name);
+    PackedStringArray get_probe_names() const;
+    Dictionary get_probe(const String& name) const;
+
     // --- Data access (SI units) ---
     int get_particle_count() const;
     Vector3 get_particle_position(int i) const;
@@ -100,6 +113,8 @@ private:
     void update_particle_buffer();
     void update_interaction_marker();
     Color color_for(int i) const;
+    bool add_probe_spec(const sph::ProbeSpec& spec);
+    sph::ProbeSpec* find_param_probe(const std::string& name);
 
     String config_file_ = "../configs/default.cfg";
     ColorMode color_mode_ = COLOR_SPEED;
@@ -108,7 +123,8 @@ private:
     bool show_walls_ = true;
     bool debug_ = false;
 
-    sph::SimParams params_;
+    sph::SimParams params_;                     // config file + runtime probes (used by reset)
+    std::vector<sph::ProbeSpec> runtime_probes_;  // added from scripts; survive config reloads
     std::unique_ptr<sph::Solver> solver_;
     std::unique_ptr<sph::RealtimeDriver> driver_;
     sph::SimStats stats_;

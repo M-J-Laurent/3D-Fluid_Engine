@@ -8,6 +8,7 @@
 // (frame_XXXXXX.csv). Exit code: 0 ok, 1 usage/config error, 2 non-finite state.
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -106,6 +107,13 @@ int main(int argc, char** argv) {
                 params.target_density * spec.inacurate_CubicMeter_per_molecule, solver.boundary_positions.size(),
                 params.speed_of_sound,
                 solver.tait_B(), frame_dt, driver.compute_substeps(frame_dt), threads);
+    if (frame_dt / driver.compute_substeps(frame_dt) > driver.stability_dt() * (1 + 1e-9)) {
+        std::fprintf(stderr,
+                     "WARNING: max_substeps=%d caps the step at %.3g s but the CFL limit is %.3g s. The run will be\n"
+                     "         unstable/inaccurate. Use --set max_substeps=%d (or more).\n",
+                     params.max_substeps, frame_dt / driver.compute_substeps(frame_dt), driver.stability_dt(),
+                     static_cast<int>(std::ceil(frame_dt / driver.stability_dt())));
+    }
 
     std::ofstream stats_file;
     if (!out_dir.empty()) {
@@ -132,12 +140,14 @@ int main(int argc, char** argv) {
 
     const auto t_start = std::chrono::steady_clock::now();
     long long total_substeps = 0;
-    sph::SimStats s;
+    sph::SimStats s = solver.compute_stats();
+    const double e0 = s.kinetic_energy + s.potential_energy + s.internal_energy;
+    const double top0 = s.top_y;
     for (long long f = 1; f <= frames; ++f) {
         const int sub = driver.tick(frame_dt);
         total_substeps += sub;
         s = solver.compute_stats();
-        const std::string row = sph::stats_csv_row(f, solver.time, sub, s);
+        const std::string row = sph::stats_csv_row(f, solver.time, sub, driver.cfl_ratio, s);
         if (stats_file) stats_file << row << "\n";
         if (!quiet && log_every > 0 && (f % log_every == 0 || f == frames)) std::printf("%s\n", row.c_str());
         if (!write_frame(f)) return 1;
@@ -150,5 +160,23 @@ int main(int argc, char** argv) {
     std::printf("done: %lld frames, %lld substeps, sim time %.4g s, wall %.4g s (%.3g ms/substep), above_domain=%d\n",
                 frames, total_substeps, solver.time, wall, total_substeps ? 1000.0 * wall / total_substeps : 0.0,
                 s.above_domain);
+    const double e1 = s.kinetic_energy + s.potential_energy + s.internal_energy;
+    std::printf("model-error indicators: max compression %.3g%%  Mach %.3g  surface rise %+.4g m\n"
+                "  energy (kinetic+potential+elastic) %.6g J -> %.6g J  change %+.4g J (%s)\n",
+                100.0 * s.max_compression, s.mach_number, s.top_y - top0, e0, e1, e1 - e0,
+                e1 > e0 ? "GAINED: numerical energy injection" : "lost: dissipation, as expected");
+
+    for (const auto& pr : solver.probes.all()) std::printf("%s\n", sph::probe_summary_text(pr).c_str());
+    if (!out_dir.empty() && !solver.probes.empty()) {
+        std::error_code ec;
+        fs::create_directories(fs::path(out_dir) / "probes", ec);
+        std::ofstream summary(fs::path(out_dir) / "probes_summary.csv");
+        summary << sph::probe_summary_header() << "\n";
+        for (const auto& pr : solver.probes.all()) {
+            summary << sph::probe_summary_row(pr) << "\n";
+            if (!sph::write_probe_csv(pr, (fs::path(out_dir) / "probes" / (pr.spec.name + ".csv")).string(), &err))
+                std::fprintf(stderr, "%s\n", err.c_str());
+        }
+    }
     return 0;
 }

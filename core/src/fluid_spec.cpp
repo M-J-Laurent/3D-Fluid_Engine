@@ -25,16 +25,23 @@ const real CubicMeter_per_molecule_accuratepart = CubicMeter_per_centimeter * Cu
 real snapped(real v, real step) { return std::floor(v / step + 0.5) * step; }
 }  // namespace
 
-FluidSpec FluidSpec::water(int order_of_inacuracy, real smoothing_rad_mult) {
+FluidSpec FluidSpec::water(int order_of_inacuracy, real smoothing_rad_mult, real resolution_scale) {
     FluidSpec s;
     s.inacuracy_multiplier =
         std::max(std::pow(10.0, 25 - 18), std::pow(10.0, std::min(order_of_inacuracy - 18, 18)));
     s.inacurate_molecules_per_CubicMeter =
         static_cast<long long>((1.0 / s.inacuracy_multiplier) * molecules_per_CubicMeter_accuratepart);
     s.inacurate_CubicMeter_per_molecule = s.inacuracy_multiplier * CubicMeter_per_molecule_accuratepart;
-    s.particle_spacing = std::cbrt(s.inacurate_CubicMeter_per_molecule);
     s.inacurate_radius =
         snapped(std::cbrt(s.inacurate_CubicMeter_per_molecule * (3.0 / (4.0 * PI))), 0.0001);
+    if (resolution_scale > 0 && resolution_scale != 1) {
+        const real k3 = resolution_scale * resolution_scale * resolution_scale;
+        s.inacurate_CubicMeter_per_molecule *= k3;
+        s.inacurate_molecules_per_CubicMeter =
+            static_cast<long long>(s.inacurate_molecules_per_CubicMeter / k3);
+        s.inacurate_radius *= resolution_scale;
+    }
+    s.particle_spacing = std::cbrt(s.inacurate_CubicMeter_per_molecule);
     s.smoothing_radius = s.inacurate_radius * smoothing_rad_mult;
     return s;
 }

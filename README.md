@@ -68,8 +68,44 @@ build/release/core/sph_run --dump-params
 Output folder: `params.cfg` (the exact parameters used), `stats.csv` (one row per frame),
 `frame_XXXXXX.csv` (`id,x,y,z,vx,vy,vz,density,pressure,mass`). Everything is in SI units: m, s, kg, Pa.
 
-Accuracy runs: raise resolution with `--set order_of_inacuracy=25` (6.7 cm particles), and/or
-`--set speed_of_sound=...` (stiffer, closer to real water, smaller time step).
+Accuracy knobs: `order_of_inacuracy` (coarse, factors of 10 in volume), `resolution_scale` (continuous;
+0.5 = 8× the particles), `cfl_safety` (time step), `speed_of_sound` (stiffness), `artificial_viscosity`.
+For high `speed_of_sound` also raise `max_substeps`; `sph_run` warns when the cap would break the CFL limit.
+
+## Probes and error measurement
+
+Probes are named measurement points (`point`: SPH-interpolated fields) or regions (`box`: averages).
+Add them in a config (repeatable), from the CLI with `--set "probe=..."`, or as `FluidProbe` nodes in Godot:
+
+```
+probe = deep   point 0 -0.45 0           rate=30 start=2 ref=hydrostatic
+probe = tank   box   -1 -0.8 -1 1 0 1    rate=10
+probe = gauge  point 0.5 -0.2 0          ref_pressure=4900      # value from theory/experiment
+```
+
+Each probe keeps mean / std / min / max / standard error. With a reference, it also reports its
+**error against the real world**. `ref=hydrostatic` means ρ0·g·depth below the initial still-water
+surface. Every reading also carries **coverage** (1 = full kernel support; <1 near a surface or wall,
+so less trustworthy) and **consistency** (0 = symmetric neighbourhood). `sph_run --out` writes
+`probes/<name>.csv` (full time series) and `probes_summary.csv`.
+
+Global model-error indicators (in `stats.csv` and the HUD):
+- max compression (~ Mach², the compressibility error);
+- Mach number (keep < 0.1);
+- CFL ratio (> 1 = step too large);
+- free-surface height;
+- total energy (kinetic + potential + elastic). It should never rise; a rise means the numerics inject energy.
+
+`sph_study` measures **how the error scales**. It reruns a scene per value of one knob and fits the
+observed convergence order p (error ~ spacing^p or dt^p). It uses the probe references when they exist,
+and Richardson extrapolation when they don't:
+
+```sh
+build/release/core/sph_study --config configs/hydrostatic_column.cfg --vary resolution_scale=1.6,1.26,1
+build/release/core/sph_study --config configs/hydrostatic_column.cfg --vary cfl_safety=0.4,0.2,0.1
+```
+
+Changes smaller than 2 standard errors are reported as "noise": run longer (e.g. on the HPC cluster).
 
 ## HPC (Linux)
 

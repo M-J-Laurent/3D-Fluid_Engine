@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 
 namespace sph {
@@ -42,9 +43,10 @@ real smoothstep(real from, real to, real x) {
 
 Solver::Solver(const SimParams& params)
     : params_(params),
-      spec_(FluidSpec::water(params.order_of_inacuracy, params.smoothing_rad_mult)),
+      spec_(FluidSpec::water(params.order_of_inacuracy, params.smoothing_rad_mult, params.resolution_scale)),
       kernels_(spec_.smoothing_radius),
       rng_state_(params.seed) {
+    for (const auto& ps : params_.probes) probes.add(ps);
     // Kernel sum over an infinite cubic lattice at the particle spacing
     // (self included). rho = m * lattice_sum must equal rho0 at rest.
     const real s = spec_.particle_spacing;
@@ -160,6 +162,8 @@ void Solver::generate_water() {
     long long count = 1;
     for (int a = 0; a < 3; ++a) count *= std::max<long long>(0, last[a] - first[a] + 1);
     if (count <= 0) return;
+    // Top of the top layer's cells = the free surface of the still water.
+    initial_surface_y_ = o.y + last[1] * s + s * 0.5;
     resize_state(static_cast<size_t>(count));
 
     // Symmetry-breaking jitter, kept tiny: with a stiff equation of state a
@@ -191,6 +195,7 @@ void Solver::simulation_step(real dt) {
     process_interaction_queue();
     rebuild_neighbors();
     compute_densities();
+    sample_due_probes();  // positions, velocities, densities, pressures all at time t here
     apply_pressure(dt);
     apply_viscosity(dt);
     compute_xsph();
@@ -505,6 +510,103 @@ void Solver::process_interaction_queue() {
 }
 
 // ---------------------------------------------------------------------------
+// Probes
+
+ProbeSample Solver::sample_probe(const ProbeSpec& spec) const {
+    ProbeSample s;
+    s.time = time;
+    const real density_floor = params_.target_density * 0.1;
+    if (spec.kind == ProbeKind::POINT) {
+        const Vec3 x = spec.position;
+        const real h = spec_.smoothing_radius;
+        real sum_w = 0, rho = 0, p = 0;
+        Vec3 v{}, first_moment{};
+        auto visit = [&](int j) {
+            const Vec3 d = positions[j] - x;
+            const real r = d.length();
+            if (r >= h) return;
+            const real w = masses[j] / std::max(densities[j], density_floor) * kernels_.poly6(r);
+            sum_w += w;
+            rho += w * densities[j];
+            p += w * pressures[j];
+            v += velocities[j] * w;
+            first_moment += d * w;
+            ++s.particles;
+        };
+        if (neighbors.neighbor_offsets.size() == positions.size() + 1 && !positions.empty()) {
+            // The grid was built this substep from the current positions.
+            int64_t cx, cy, cz;
+            grid_.cell_of(x, cx, cy, cz);
+            const auto& ids = grid_.sorted_ids();
+            for (int64_t dx = -1; dx <= 1; ++dx)
+                for (int64_t dy = -1; dy <= 1; ++dy)
+                    for (int64_t dz = -1; dz <= 1; ++dz) {
+                        int32_t b, e;
+                        if (grid_.find_cell(cx + dx, cy + dy, cz + dz, b, e))
+                            for (int32_t k = b; k < e; ++k) visit(ids[k]);
+                    }
+        } else {
+            for (int j = 0; j < num_of_particles(); ++j) visit(j);
+        }
+        s.coverage = sum_w;
+        if (sum_w > 0) {
+            s.density = rho / sum_w;   // Shepard normalization
+            s.pressure = p / sum_w;
+            s.velocity = v / sum_w;
+            s.consistency = first_moment.length() / (sum_w * h);
+        }
+    } else {
+        real rho = 0, p = 0;
+        Vec3 v{};
+        for (int j = 0; j < num_of_particles(); ++j) {
+            const Vec3& q = positions[j];
+            if (q.x < spec.box_min.x || q.y < spec.box_min.y || q.z < spec.box_min.z || q.x > spec.box_max.x ||
+                q.y > spec.box_max.y || q.z > spec.box_max.z)
+                continue;
+            rho += densities[j];
+            p += pressures[j];
+            v += velocities[j];
+            ++s.particles;
+        }
+        if (s.particles > 0) {
+            s.density = rho / s.particles;
+            s.pressure = p / s.particles;
+            s.velocity = v / s.particles;
+        }
+        const Vec3 ext = spec.box_max - spec.box_min;
+        const real box_volume = ext.x * ext.y * ext.z;
+        s.coverage = box_volume > 0 ? s.particles * spec_.inacurate_CubicMeter_per_molecule / box_volume : 0;
+    }
+    switch (spec.reference) {
+        case ProbeReference::NONE:
+            break;
+        case ProbeReference::CONSTANT:
+            s.has_reference = true;
+            s.reference = spec.reference_value;
+            break;
+        case ProbeReference::HYDROSTATIC:
+            // Real water at rest: gauge pressure = rho0 g (depth below the free surface).
+            s.has_reference = true;
+            s.reference = params_.target_density * params_.gravConstant *
+                          std::max(initial_surface_y_ - spec.position.y, real(0));
+            break;
+    }
+    return s;
+}
+
+void Solver::sample_due_probes() {
+    for (Probe& pr : probes.all()) {
+        if (time + 1e-12 < pr.next_sample_time) continue;
+        pr.record(sample_probe(pr.spec));
+        const real period = pr.spec.sample_rate_hz > 0 ? 1.0 / pr.spec.sample_rate_hz : 0;
+        // Advance on a fixed schedule (not from "now") so the rate doesn't drift;
+        // if we fell behind (probe added late), restart the schedule from now.
+        pr.next_sample_time += period;
+        if (pr.next_sample_time <= time) pr.next_sample_time = time + period;
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Diagnostics
 
 SimStats Solver::compute_stats() const {
@@ -513,7 +615,9 @@ SimStats Solver::compute_stats() const {
     s.num_particles = n;
     if (n == 0) return s;
     const real top = params_.boundary_pos.y + params_.boundary_dim.y * 0.5;
+    const real rho0 = params_.target_density, g = params_.tait_gamma;
     real dsum = 0, psum = 0;
+    s.top_y = -std::numeric_limits<real>::infinity();
     s.min_density = std::numeric_limits<real>::infinity();
     s.max_density = -std::numeric_limits<real>::infinity();
     for (int i = 0; i < n; ++i) {
@@ -531,9 +635,21 @@ SimStats Solver::compute_stats() const {
         s.max_pressure = std::max(s.max_pressure, pressures[i]);
         s.min_density = std::min(s.min_density, densities[i]);
         s.max_density = std::max(s.max_density, densities[i]);
+        s.kinetic_energy += 0.5 * masses[i] * v.length_squared();
+        s.potential_energy += masses[i] * params_.gravConstant * p.y;
+        if (densities[i] > rho0) {
+            // e(rho) = B [ (rho^(g-1) - rho0^(g-1)) / ((g-1) rho0^g) + 1/rho - 1/rho0 ]
+            const real r = densities[i];
+            s.internal_energy += masses[i] * tait_B_ *
+                                 ((std::pow(r, g - 1) - std::pow(rho0, g - 1)) / ((g - 1) * std::pow(rho0, g)) +
+                                  1 / r - 1 / rho0);
+        }
+        s.top_y = std::max(s.top_y, p.y);
     }
     s.avg_density = dsum / n;
     s.avg_pressure = psum / n;
+    s.max_compression = s.max_density / params_.target_density - 1;
+    s.mach_number = params_.speed_of_sound > 0 ? s.max_speed / params_.speed_of_sound : 0;
     if (neighbors.neighbor_offsets.size() == static_cast<size_t>(n) + 1) {
         s.min_neighbors = std::numeric_limits<int>::max();
         for (int i = 0; i < n; ++i) {
@@ -582,6 +698,13 @@ int RealtimeDriver::tick(real delta) {
         substeps = queued_step_count;
         queued_step_count = 0;
         sub_delta = stability_dt();
+    }
+
+    last_substep_dt = sub_delta;
+    cfl_ratio = sub_delta / stability_dt();
+    if (cfl_ratio > 1.0 + 1e-9 && solver_.params().debug) {
+        std::fprintf(stderr, "RealtimeDriver: substep %.3g s exceeds the stable %.3g s (max_substeps=%d too low)\n",
+                     sub_delta, stability_dt(), solver_.params().max_substeps);
     }
 
     solver_.prev_positions = solver_.positions;  // snapshot for interpolation

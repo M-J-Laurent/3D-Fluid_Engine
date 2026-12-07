@@ -95,6 +95,7 @@ const std::map<std::string, Setter>& setters() {
     static const std::map<std::string, Setter> table = {
         {"order_of_inacuracy", int_field(&SimParams::order_of_inacuracy)},
         {"smoothing_rad_mult", real_field(&SimParams::smoothing_rad_mult)},
+        {"resolution_scale", real_field(&SimParams::resolution_scale)},
         {"boundary_dim", vec_field(&SimParams::boundary_dim)},
         {"boundary_pos", vec_field(&SimParams::boundary_pos)},
         {"fluid_dim", vec_field(&SimParams::fluid_dim)},
@@ -137,6 +138,17 @@ std::string fmt_real(real v) {
 }  // namespace
 
 bool set_param(SimParams& p, const std::string& key, const std::string& value, std::string* err) {
+    if (trim(key) == "probe") {  // repeatable: each line adds one probe
+        ProbeSpec spec;
+        if (!parse_probe_spec(trim(value), spec, err)) return false;
+        for (const auto& existing : p.probes)
+            if (existing.name == spec.name) {
+                if (err) *err = "duplicate probe name '" + spec.name + "'";
+                return false;
+            }
+        p.probes.push_back(spec);
+        return true;
+    }
     const auto& table = setters();
     auto it = table.find(trim(key));
     if (it == table.end()) {
@@ -183,6 +195,7 @@ std::string dump_params(const SimParams& p) {
     auto vec = [](const Vec3& v) { return fmt_real(v.x) + ", " + fmt_real(v.y) + ", " + fmt_real(v.z); };
     o << "order_of_inacuracy = " << p.order_of_inacuracy << "\n"
       << "smoothing_rad_mult = " << fmt_real(p.smoothing_rad_mult) << "\n"
+      << "resolution_scale = " << fmt_real(p.resolution_scale) << "\n"
       << "boundary_dim = " << vec(p.boundary_dim) << "\n"
       << "boundary_pos = " << vec(p.boundary_pos) << "\n"
       << "fluid_dim = " << vec(p.fluid_dim) << "\n"
@@ -206,6 +219,7 @@ std::string dump_params(const SimParams& p) {
       << "interact_radius_mult = " << fmt_real(p.interact_radius_mult) << "\n"
       << "seed = " << p.seed << "\n"
       << "debug = " << (p.debug ? "true" : "false") << "\n";
+    for (const auto& pr : p.probes) o << "probe = " << format_probe_spec(pr) << "\n";
     return o.str();
 }
 

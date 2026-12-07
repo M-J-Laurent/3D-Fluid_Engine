@@ -17,7 +17,8 @@ struct FluidSpec {
     real inacurate_radius = 0;                           // radius of a sphere of volume V
     real smoothing_radius = 0;                           // = inacurate_radius * smoothing_rad_mult
 
-    static FluidSpec water(int order_of_inacuracy, real smoothing_rad_mult);
+    // resolution_scale multiplies spacing, radius and h (volume by scale^3).
+    static FluidSpec water(int order_of_inacuracy, real smoothing_rad_mult, real resolution_scale = 1);
 };
 
 }  // namespace sph

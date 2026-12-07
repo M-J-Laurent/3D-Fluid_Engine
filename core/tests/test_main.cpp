@@ -367,6 +367,83 @@ void test_deterministic_across_threads() {
 #endif
 }
 
+void test_probe_spec_roundtrip() {
+    ProbeSpec a;
+    std::string err;
+    CHECK(parse_probe_spec("bottom point 0 -0.6 0.25 rate=20 start=1.5 ref=hydrostatic", a, &err));
+    CHECK(a.kind == ProbeKind::POINT && a.position.y == -0.6 && a.sample_rate_hz == 20 && a.stats_start_time == 1.5);
+    CHECK(a.reference == ProbeReference::HYDROSTATIC);
+    ProbeSpec b;
+    CHECK(parse_probe_spec(format_probe_spec(a), b, &err));
+    CHECK(format_probe_spec(a) == format_probe_spec(b));
+    ProbeSpec c;
+    CHECK(parse_probe_spec("tank box 1 0 1 -1 -0.8 -1 ref_density=1000", c, &err));
+    CHECK(c.kind == ProbeKind::BOX && c.box_min.x == -1 && c.box_max.y == 0);
+    CHECK(c.reference == ProbeReference::CONSTANT && c.reference_field == ProbeField::DENSITY);
+    CHECK(!parse_probe_spec("bad cone 0 0 0", c, &err));
+    CHECK(!parse_probe_spec("p point 0 0", c, &err));
+    // Through the config parser: repeatable, names unique.
+    SimParams p;
+    CHECK(set_param(p, "probe", "a point 0 0 0", &err));
+    CHECK(set_param(p, "probe", "b point 1 0 0", &err));
+    CHECK(!set_param(p, "probe", "a point 2 0 0", &err));
+    CHECK(p.probes.size() == 2);
+}
+
+void test_running_stat() {
+    RunningStat s;
+    for (double x : {2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0}) s.add(x);
+    CHECK(s.n == 8);
+    CHECK_NEAR(s.mean, 5.0, 1e-12);
+    CHECK_NEAR(s.variance(), 32.0 / 7.0, 1e-12);  // sample variance
+    CHECK(s.min == 2.0 && s.max == 9.0);
+    CHECK_NEAR(s.std_error(), std::sqrt(32.0 / 7.0) / std::sqrt(8.0), 1e-12);
+}
+
+void test_point_probe_interpolation() {
+    // Inside a resting lattice the Shepard estimate must return rest density,
+    // full kernel coverage and a symmetric neighbourhood (consistency ~ 0).
+    SimParams p;
+    p.boundary_dim = {12, 12, 12};
+    p.boundary_pos = {0, 0, 0};
+    p.fluid_dim = {12, 12, 12};
+    p.fluid_pos = {0, 0, 0};
+    p.gravConstant = 0;
+    Solver s(p);
+    s.generate_water();
+    s.rebuild_neighbors();
+    s.compute_densities();
+    ProbeSpec spec;
+    spec.position = {0.05, -0.02, 0.03};  // off-lattice on purpose
+    ProbeSample m = s.sample_probe(spec);
+    CHECK_NEAR(m.density / p.target_density, 1.0, 1e-3);
+    CHECK_NEAR(m.coverage, 1.0, 0.01);
+    CHECK(m.consistency < 0.01);
+    CHECK(m.particles > 20);
+    // Outside the water: no particles, zero coverage.
+    spec.position = {0, 50, 0};
+    m = s.sample_probe(spec);
+    CHECK(m.particles == 0 && m.coverage == 0);
+}
+
+void test_probe_sampling_rate_and_reference() {
+    SimParams p;
+    std::string err;
+    CHECK(set_param(p, "probe", "deep point 0 -0.5 0 rate=30 ref=hydrostatic", &err));
+    Solver s(p);
+    s.generate_water();
+    RealtimeDriver d(s);
+    for (int f = 0; f < 60; ++f) d.tick(1.0 / 60);  // 1 s
+    const Probe* pr = s.probes.find("deep");
+    CHECK(pr != nullptr);
+    if (!pr) return;
+    CHECK(pr->pressure.n >= 29 && pr->pressure.n <= 31);  // 30 Hz for 1 s
+    CHECK(pr->last.has_reference);
+    const double depth = s.initial_surface_y() - (-0.5);
+    CHECK_NEAR(pr->last.reference, p.target_density * p.gravConstant * depth, 1e-9);
+    CHECK(s.probes.find("missing") == nullptr);
+}
+
 struct TestCase {
     const char* name;
     void (*fn)();
@@ -388,6 +465,10 @@ const TestCase kTests[] = {
     {"interaction_queue_coalesces_updates", test_interaction_queue_coalesces_updates},
     {"attract_pulls_toward_target", test_attract_pulls_toward_target},
     {"params_roundtrip", test_params_roundtrip},
+    {"probe_spec_roundtrip", test_probe_spec_roundtrip},
+    {"running_stat", test_running_stat},
+    {"point_probe_interpolation", test_point_probe_interpolation},
+    {"probe_sampling_rate_and_reference", test_probe_sampling_rate_and_reference},
     {"default_scene_stable", test_default_scene_stable},
     {"deterministic_across_threads", test_deterministic_across_threads},
 };

@@ -47,6 +47,34 @@
       "problemMatcher": []
     },
     {
+      "label": "sim: hydrostatic column with probes",
+      "type": "shell",
+      "command": "${workspaceFolder}/build/release/core/sph_run.exe --config configs/hydrostatic_column.cfg --frames 360 --quiet --out runs/hydrostatic",
+      "dependsOn": "core: build (release)",
+      "problemMatcher": []
+    },
+    {
+      "label": "study: error vs particle size (hydrostatic)",
+      "type": "shell",
+      "command": "${workspaceFolder}/build/release/core/sph_study.exe --config configs/hydrostatic_column.cfg --vary resolution_scale=1.6,1.26,1 --frames 240 --out runs/study_resolution.csv",
+      "dependsOn": "core: build (release)",
+      "problemMatcher": []
+    },
+    {
+      "label": "study: error vs time step (hydrostatic)",
+      "type": "shell",
+      "command": "${workspaceFolder}/build/release/core/sph_study.exe --config configs/hydrostatic_column.cfg --vary cfl_safety=0.4,0.2,0.1 --frames 240 --out runs/study_dt.csv",
+      "dependsOn": "core: build (release)",
+      "problemMatcher": []
+    },
+    {
+      "label": "study: custom…",
+      "type": "shell",
+      "command": "${workspaceFolder}/build/release/core/sph_study.exe --config ${input:configFile} --vary ${input:varySpec} --frames ${input:frames} --out runs/study_custom.csv",
+      "dependsOn": "core: build (release)",
+      "problemMatcher": []
+    },
+    {
       "label": "sim: run custom config…",
       "type": "shell",
       "command": "${workspaceFolder}/build/release/core/sph_run.exe --config ${input:configFile} --frames ${input:frames} --every 10 --out runs/${input:runName}",
@@ -106,6 +134,7 @@
   "inputs": [
     { "id": "configFile", "type": "promptString", "description": "Config file", "default": "configs/default.cfg" },
     { "id": "frames", "type": "promptString", "description": "Frames to simulate", "default": "600" },
-    { "id": "runName", "type": "promptString", "description": "Output folder name under runs/", "default": "custom" }
+    { "id": "runName", "type": "promptString", "description": "Output folder name under runs/", "default": "custom" },
+    { "id": "varySpec", "type": "promptString", "description": "Parameter to vary: KEY=v1,v2,v3", "default": "speed_of_sound=30,60,120" }
   ]
 }

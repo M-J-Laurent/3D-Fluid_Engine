@@ -7,7 +7,9 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
+#include "sph/probes.hpp"
 #include "sph/vec3.hpp"
 
 namespace sph {
@@ -18,6 +20,11 @@ struct SimParams {
     // --- Particle resolution (Fluid3D "inaccuracy" derivation, see FluidSpec) ---
     int order_of_inacuracy = 27;
     real smoothing_rad_mult = 4;
+    // Continuous resolution knob for accuracy/convergence studies: multiplies
+    // the particle spacing, radius and h (so neighbours per particle stay the
+    // same). 0.5 = 8x the particles. order_of_inacuracy only steps in factors
+    // of 10 in volume.
+    real resolution_scale = 1;
 
     // --- Domain: box of size boundary_dim centred on boundary_pos. No ceiling. ---
     Vec3 boundary_dim{4.6, 1.8, 4.6};
@@ -59,6 +66,9 @@ struct SimParams {
     // --- Interaction (attract / repulse field) ---
     real interact_force = 80;          // Fluid3D interactData[4], acceleration [m/s^2]
     real interact_radius_mult = 1.5;   // Fluid3D interactData[5]
+
+    // --- Sensor probes (config: one "probe = ..." line each, repeatable) ---
+    std::vector<ProbeSpec> probes;
 
     // --- Misc ---
     uint64_t seed = 1;

@@ -100,8 +100,112 @@ void test_fluid_spec_matches_godot() {
     CHECK_NEAR(s.spec().inacurate_CubicMeter_per_molecule, 0.02989, 1e-12);
     CHECK_NEAR(s.spec().inacurate_radius, 0.1925, 1e-12);
     CHECK_NEAR(s.smoothing_radius(), 0.77, 1e-12);
+    CHECK_NEAR(std::pow(s.spec().particle_spacing, 3), 0.02989, 1e-12);
+}
+
+void test_lattice_fill_whole_particles() {
+    // Particles per m^3 is exactly 1/V, and only whole cells are filled.
+    SimParams p;
+    p.boundary_dim = {20, 20, 20};
+    p.boundary_pos = {0, 0, 0};
+    Solver probe(p);
+    const double s = probe.spec().particle_spacing, r = probe.spec().inacurate_radius;
+    const Vec3 lo = p.boundary_pos - p.boundary_dim * 0.5 + Vec3{r, r, r} - Vec3{s, s, s} * 0.5;  // cell (0,0,0) corner
+    for (double extra : {0.0, 0.5, 0.99}) {
+        SimParams q = p;
+        q.fluid_dim = Vec3{10 + extra, 5 + extra, 10 + extra} * s;
+        q.fluid_pos = lo + q.fluid_dim * 0.5;
+        Solver sv(q);
+        sv.generate_water();
+        CHECK(sv.num_of_particles() == 10 * 5 * 10);  // never a partial particle
+    }
+    SimParams d;
+    Solver def(d);
+    def.generate_water();
+    CHECK(def.num_of_particles() == 14 * 4 * 14);  // default: 1.3 m of water over a 4.6 x 4.6 floor
+    CHECK(!def.boundary_positions.empty());
+    CHECK_NEAR(def.masses[0], def.particle_mass(), 0);
+}
+
+void test_rest_density_calibrated() {
+    // A resting lattice has density rho0 everywhere except within h of the free
+    // surface, including particles right next to the walls (boundary particles).
+    SimParams p;
+    Solver s(p);
     s.generate_water();
-    CHECK(s.num_of_particles() == 198);  // "grid: 7x3x7 = 147, remainder placed randomly: 51"
+    s.rebuild_neighbors();
+    s.compute_densities();
+    double top = -1e9;
+    for (const Vec3& q : s.positions) top = std::max(top, q.y);
+    int checked = 0;
+    for (int i = 0; i < s.num_of_particles(); ++i) {
+        if (s.positions[i].y > top - s.smoothing_radius()) continue;
+        CHECK_NEAR(s.densities[i] / p.target_density, 1.0, 2e-3);
+        ++checked;
+    }
+    CHECK(checked > 0);
+    // Calibrated mass is within 1% of the physical rho0 * V.
+    CHECK_NEAR(s.particle_mass() / (p.target_density * s.spec().inacurate_CubicMeter_per_molecule), 1.0, 0.01);
+}
+
+void test_viscosity_matches_formula() {
+    // Two particles, no walls: dv_i must equal dt * (mu/rho_i) m_j (v_j - v_i)/rho_j lap W.
+    SimParams p;
+    p.dynamic_viscosity = 0.5;
+    p.artificial_viscosity = 0;
+    Solver s(p);
+    const double m = s.particle_mass();
+    s.add_particle({0, 0, 0}, {0, 0, 0}, m);
+    s.add_particle({0.3, 0, 0}, {0, 2, 0}, m);
+    s.rebuild_neighbors();
+    s.compute_densities();
+    const double dt = 1e-3;
+    const double rho_i = s.densities[0], rho_j = s.densities[1];
+    const double expected = dt * (p.dynamic_viscosity / rho_i) * m * 2.0 / rho_j * s.kernels().visc_laplacian(0.3);
+    s.apply_viscosity(dt);
+    CHECK_NEAR(s.velocities[0].y, expected, 1e-12 * std::fabs(expected) + 1e-15);
+    CHECK_NEAR(s.velocities[0].x, 0.0, 1e-15);
+    // Equal masses and densities: momentum is conserved.
+    CHECK_NEAR(s.velocities[0].y + s.velocities[1].y, 2.0, 1e-12);
+}
+
+void test_hydrostatic_pressure() {
+    // A settled water column must have p = rho0 * g * depth. Time-averaged over
+    // 1 s, below 2h (above that the kernel is truncated by the free surface) and
+    // away from the floor's 3 particle layers.
+    // Known limitation: walls mirror the fluid particle's pressure instead of
+    // extrapolating it (Adami et al. 2012). In a column only 5 particles wide,
+    // where everything is within h of a side wall, the mean reads ~17% high.
+    SimParams p;
+    p.order_of_inacuracy = 25;  // 6.7 cm particles, h = 16.6 cm
+    p.boundary_dim = {0.5, 2.0, 0.5};
+    p.boundary_pos = {0, 0, 0};
+    p.fluid_dim = {0.5, 1.3, 0.5};
+    p.fluid_pos = {0, -0.35, 0};
+    Solver s(p);
+    s.generate_water();
+    RealtimeDriver d(s);
+    const double dt = 1.0 / p.physics_hz;
+    const double sp = s.spec().particle_spacing;
+    const double floor_y = p.boundary_pos.y - p.boundary_dim.y * 0.5;
+    double sum_p = 0, sum_e = 0;
+    for (int f = 1; f <= 240; ++f) {
+        d.tick(dt);
+        if (f <= 180 || f % 5) continue;  // settle 3 s, then sample every 5 frames for 1 s
+        double top = -1e9;
+        for (const Vec3& q : s.positions) top = std::max(top, q.y);
+        top += sp * 0.5;
+        for (int i = 0; i < s.num_of_particles(); ++i) {
+            const double depth = top - s.positions[i].y;
+            if (depth < 2 * s.smoothing_radius() || s.positions[i].y - floor_y < 3 * sp) continue;
+            sum_p += s.pressures[i];
+            sum_e += p.target_density * p.gravConstant * depth;
+        }
+    }
+    CHECK(sum_e > 0);
+    const double ratio = sum_p / sum_e;
+    std::printf("  mean p / (rho g d) = %.4f\n", ratio);
+    CHECK_NEAR(ratio, 1.0, 0.1);
 }
 
 void test_neighbors_match_bruteforce() {
@@ -150,6 +254,8 @@ void test_density_uses_per_particle_mass() {
     Solver a(p), b(p);
     a.generate_water();
     b.generate_water();
+    a.clear_boundary();  // walls have their own masses; compare fluid only
+    b.clear_boundary();
     for (auto& m : b.masses) m *= 2;
     a.rebuild_neighbors(); a.compute_densities();
     b.rebuild_neighbors(); b.compute_densities();
@@ -193,7 +299,8 @@ void test_attract_pulls_toward_target() {
 void test_params_roundtrip() {
     SimParams p;
     p.boundary_dim = {1.25, 2.5, 3.75};
-    p.pressureMultiplier = 123.456;
+    p.speed_of_sound = 123.456;
+    p.fluid_dim = {1, 2, 3};
     p.substep_mode = SubstepMode::QUALITY;
     p.seed = 99;
     const std::string path = "params_roundtrip_test.cfg";
@@ -208,7 +315,7 @@ void test_params_roundtrip() {
 }
 
 void test_default_scene_stable() {
-    // 10 s of the default scene: finite, inside the side walls/floor, speed limited.
+    // 10 s of still water: finite, nothing thrown out, inside the walls, calm.
     SimParams p;
     Solver s(p);
     s.generate_water();
@@ -217,9 +324,9 @@ void test_default_scene_stable() {
     for (int f = 0; f < 600; ++f) d.tick(dt);
     SimStats st = s.compute_stats();
     CHECK(st.non_finite == 0);
-    CHECK(st.avg_density > 0);
-    // velocity_limit plus at most one gravity kick and one attract kick after the clamp
-    CHECK(st.max_speed <= p.velocity_limit + p.gravConstant * dt + 1e-9);
+    CHECK(st.above_domain == 0);
+    CHECK(st.avg_density > 0.9 * p.target_density);
+    CHECK(st.max_speed < 0.5 * p.velocity_limit);  // never pinned at the safety clamp
     const double r = s.spec().inacurate_radius;
     const Vec3 lo = p.boundary_pos - p.boundary_dim * 0.5;
     const Vec3 hi = p.boundary_pos + p.boundary_dim * 0.5;
@@ -229,8 +336,8 @@ void test_default_scene_stable() {
         CHECK(q.z > lo.z - tol && q.z < hi.z + tol);
         CHECK(q.y > lo.y - tol);
     }
-    std::printf("  after 10 s: avg_density=%.4f max_speed=%.4f above_domain=%d neighbors avg=%.2f\n",
-                st.avg_density, st.max_speed, st.above_domain, st.avg_neighbors);
+    std::printf("  after 10 s: avg_density=%.2f avg_pressure=%.0f Pa max_speed=%.3f neighbors avg=%.1f\n",
+                st.avg_density, st.avg_pressure, st.max_speed, st.avg_neighbors);
 }
 
 void test_deterministic_across_threads() {
@@ -270,6 +377,10 @@ const TestCase kTests[] = {
     {"kernel_spiky_gradient", test_kernel_spiky_gradient},
     {"kernel_viscosity_laplacian", test_kernel_viscosity_laplacian},
     {"fluid_spec_matches_godot", test_fluid_spec_matches_godot},
+    {"lattice_fill_whole_particles", test_lattice_fill_whole_particles},
+    {"rest_density_calibrated", test_rest_density_calibrated},
+    {"viscosity_matches_formula", test_viscosity_matches_formula},
+    {"hydrostatic_pressure", test_hydrostatic_pressure},
     {"neighbors_match_bruteforce", test_neighbors_match_bruteforce},
     {"isolated_particle_density", test_isolated_particle_density},
     {"density_uses_per_particle_mass", test_density_uses_per_particle_mass},

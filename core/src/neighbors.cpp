@@ -69,12 +69,12 @@ bool NeighborGrid::find_cell(int64_t cx, int64_t cy, int64_t cz, int32_t& begin,
 }
 
 namespace {
+// Visits every grid particle j != skip within sqrt(radius_sq) of q.
 template <typename Visit>
-void for_each_candidate(const NeighborGrid& grid, const std::vector<Vec3>& positions, int32_t i,
-                        real radius_sq, Visit&& visit) {
-    const Vec3 pi = positions[i];
+void for_each_candidate(const NeighborGrid& grid, const std::vector<Vec3>& grid_positions, const Vec3& q,
+                        int32_t skip, real radius_sq, Visit&& visit) {
     int64_t cx, cy, cz;
-    grid.cell_of(pi, cx, cy, cz);
+    grid.cell_of(q, cx, cy, cz);
     const auto& ids = grid.sorted_ids();
     for (int64_t dx = -1; dx <= 1; ++dx)
         for (int64_t dy = -1; dy <= 1; ++dy)
@@ -83,25 +83,24 @@ void for_each_candidate(const NeighborGrid& grid, const std::vector<Vec3>& posit
                 if (!grid.find_cell(cx + dx, cy + dy, cz + dz, b, e)) continue;
                 for (int32_t k = b; k < e; ++k) {
                     int32_t j = ids[k];
-                    if (j == i) continue;
-                    if (distance_squared(pi, positions[j]) < radius_sq) visit(j);
+                    if (j == skip) continue;
+                    if (distance_squared(q, grid_positions[j]) < radius_sq) visit(j);
                 }
             }
 }
-}  // namespace
 
-void build_neighbor_lists(const NeighborGrid& grid, const std::vector<Vec3>& positions, real radius,
-                          NeighborList& out) {
-    const int32_t n = static_cast<int32_t>(positions.size());
+// Pass 1: count. Pass 2: fill. Each i writes only its own slice, so this
+// parallelizes with no locks and the output is identical for any thread count.
+void build_csr(const NeighborGrid& grid, const std::vector<Vec3>& grid_positions, const std::vector<Vec3>& queries,
+               bool exclude_self, real radius, NeighborList& out) {
+    const int32_t n = static_cast<int32_t>(queries.size());
     const real r2 = radius * radius;
     out.neighbor_offsets.assign(static_cast<size_t>(n) + 1, 0);
 
-    // Pass 1: count. Pass 2: fill. Each i writes only its own slice, so this
-    // parallelizes with no locks and the output is identical for any thread count.
 #pragma omp parallel for schedule(static)
     for (int32_t i = 0; i < n; ++i) {
         int32_t c = 0;
-        for_each_candidate(grid, positions, i, r2, [&](int32_t) { ++c; });
+        for_each_candidate(grid, grid_positions, queries[i], exclude_self ? i : -1, r2, [&](int32_t) { ++c; });
         out.neighbor_offsets[i + 1] = c;
     }
     for (int32_t i = 0; i < n; ++i) out.neighbor_offsets[i + 1] += out.neighbor_offsets[i];
@@ -110,8 +109,20 @@ void build_neighbor_lists(const NeighborGrid& grid, const std::vector<Vec3>& pos
 #pragma omp parallel for schedule(static)
     for (int32_t i = 0; i < n; ++i) {
         int32_t w = out.neighbor_offsets[i];
-        for_each_candidate(grid, positions, i, r2, [&](int32_t j) { out.neighbor_indices[w++] = j; });
+        for_each_candidate(grid, grid_positions, queries[i], exclude_self ? i : -1, r2,
+                           [&](int32_t j) { out.neighbor_indices[w++] = j; });
     }
+}
+}  // namespace
+
+void build_neighbor_lists(const NeighborGrid& grid, const std::vector<Vec3>& positions, real radius,
+                          NeighborList& out) {
+    build_csr(grid, positions, positions, true, radius, out);
+}
+
+void build_cross_neighbor_lists(const NeighborGrid& grid, const std::vector<Vec3>& grid_positions,
+                                const std::vector<Vec3>& queries, real radius, NeighborList& out) {
+    build_csr(grid, grid_positions, queries, false, radius, out);
 }
 
 }  // namespace sph

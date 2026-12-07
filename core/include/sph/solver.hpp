@@ -1,10 +1,27 @@
 #pragma once
-// SPH solver: a C++ port of the simulation half of Fluid3D.gd.
+// SPH solver: started as a C++ port of the simulation half of Fluid3D.gd,
+// now in real SI units. Weakly-compressible SPH with Müller et al. (2003) kernels:
+//
+//   density    rho_i = sum_j m_j W_poly6(r_ij)               (j includes i itself)
+//   pressure   p_i   = B((rho_i/rho0)^gamma - 1), B = rho0 c^2/gamma, clamped >= 0
+//   a_pressure = -(1/rho_i) sum_j m_j (p_i + p_j)/(2 rho_j) grad W_spiky
+//   a_viscous  =  (mu/rho_i) sum_j m_j (v_j - v_i)/rho_j  lap W_visc
+//   + gravity, XSPH velocity smoothing, velocity clamp.
+//
+// Walls are boundary particles (Akinci et al. 2012 style): static particles
+// with effective mass m_b that count toward fluid density, and push back with
+// the fluid particle's own pressure:
+//   rho_i      += sum_b m_b W(r_ib)
+//   a_pressure += -sum_b m_b p_i/rho_i^2 grad W(r_ib)
+//   a_viscous  +=  (mu/rho_i) sum_b m_b (0 - v_i)/rho_i lap W   (no-slip walls)
+// handle_bounds() reflection stays as a last-resort backstop only.
+//
+// Units: m, s, kg, Pa. Particle mass is set so the rest lattice reproduces
+// rho0 exactly (see Solver::particle_mass()).
 //
 // simulation_step(dt) is the timing-agnostic kernel (Fluid3D._simulation_step).
-// RealtimeDriver wraps it with the CFL substep logic of
-// Fluid3D._physics_process. It runs equally well from a render loop, a
-// headless CLI, or an HPC batch job.
+// RealtimeDriver wraps it with CFL substepping (Fluid3D._physics_process).
+// It runs equally well from a render loop, a headless CLI, or an HPC batch job.
 
 #include <cstdint>
 #include <vector>
@@ -22,6 +39,8 @@ struct SimStats {
     real avg_density = 0;
     real min_density = 0;
     real max_density = 0;
+    real avg_pressure = 0;   // [Pa], gauge (0 at the free surface)
+    real max_pressure = 0;   // [Pa]
     real max_speed = 0;
     int min_neighbors = 0;
     real avg_neighbors = 0;
@@ -34,8 +53,16 @@ class Solver {
 public:
     explicit Solver(const SimParams& params);
 
-    // Fluid3D._generate_water: fills the configured box. Replaces any particles.
+    // Builds the container walls (boundary particles) and fills the fluid block
+    // (fluid_dim / fluid_pos). Fluid and walls share one cubic lattice at the
+    // particle spacing, anchored at the box's lowest allowed particle position,
+    // so a resting particle next to a wall sees exactly rest density.
+    // Only whole lattice cells are filled. Replaces any particles.
     void generate_water();
+    // Just the container: floor + 4 side walls (no ceiling), `layers` thick
+    // (default: enough to cover the kernel support).
+    void build_container_walls(int layers = 0);
+    void clear_boundary();
     // Appends a single particle (for adding volume and for tests).
     int add_particle(const Vec3& position, const Vec3& velocity, real mass);
     void clear_particles();
@@ -54,14 +81,31 @@ public:
     real smoothing_radius() const { return spec_.smoothing_radius; }
     const InteractionState& interaction() const { return interact_; }
 
+    // Mass of one particle of this fluid [kg]: rho0 / (kernel sum over the
+    // rest lattice), so a particle inside resting fluid has density exactly rho0.
+    // Differs from rho0*V by the kernel's discretization error (~0.4% at the
+    // default resolution). Without this, Tait would turn that error into a
+    // spurious pressure about as large as the hydrostatic pressure.
+    real particle_mass() const { return particle_mass_; }
+    // Tait equation of state, clamped at 0 (no tension) [Pa].
+    real pressure_from_density(real density) const;
+    // Tait stiffness B = rho0 c^2 / gamma [Pa].
+    real tait_B() const { return tait_B_; }
+
     // --- State: structure-of-arrays, indexed by particle id ---
     std::vector<Vec3> positions;
     std::vector<Vec3> velocities;
-    std::vector<real> densities;
+    std::vector<real> densities;   // [kg/m^3]
+    std::vector<real> pressures;   // [Pa], from the last density pass
     std::vector<real> masses;  // per particle, to leave room for multi-fluid
     std::vector<Vec3> prev_positions;  // snapshot for render interpolation
     std::vector<Vec3> xsph_velocity_correction;
     NeighborList neighbors;  // neighbor_indices / neighbor_offsets
+
+    // --- Boundary (wall) particles: static ---
+    std::vector<Vec3> boundary_positions;
+    std::vector<real> boundary_masses;      // effective mass m_b [kg]
+    NeighborList boundary_neighbors;        // per fluid particle: nearby boundary ids
 
     real avDens = 0;
     real density_EWMA = 0;
@@ -89,11 +133,19 @@ private:
     SimParams params_;
     FluidSpec spec_;
     KernelSet kernels_;
+    // Lattice shared by fluid and walls: point (i,j,k) = lattice_origin_ + s*(i,j,k).
+    Vec3 lattice_origin() const;
+    void lattice_extent(long long n[3]) const;  // max interior index per axis
+
     NeighborGrid grid_;
+    NeighborGrid boundary_grid_;
+    bool boundary_grid_dirty_ = true;
     InteractionQueue interaction_queue_;
     InteractionState interact_;
     std::vector<Vec3> force_scratch_;
     uint64_t rng_state_;
+    real particle_mass_ = 0;
+    real tait_B_ = 0;
 };
 
 // Fluid3D._physics_process: fixed-delta driver with CFL substepping and
@@ -110,6 +162,8 @@ public:
 
     // Substeps the CFL rule asks for when advancing delta while playing.
     int compute_substeps(real delta) const;
+    // Largest stable substep: min of the acoustic CFL limit
+    // cfl_safety*h/(c + velocity_limit) and the viscous limit 0.125 h^2 rho0/mu.
     real stability_dt() const;
 
     void pause() { play_state = PlayState::PAUSED; }

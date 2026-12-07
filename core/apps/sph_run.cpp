@@ -99,9 +99,13 @@ int main(int argc, char** argv) {
     threads = omp_get_max_threads();
 #endif
     const auto& spec = solver.spec();
-    std::printf("sph_run: %d particles  h=%.6g  r=%.6g  particles/m^3=%lld  frame_dt=%.6g  substeps/frame=%d  threads=%d\n",
-                solver.num_of_particles(), spec.smoothing_radius, spec.inacurate_radius,
-                spec.inacurate_molecules_per_CubicMeter, frame_dt, driver.compute_substeps(frame_dt), threads);
+    std::printf("sph_run: %d particles (%.4g m^3 of fluid)  spacing=%.6g m  h=%.6g m  mass=%.6g kg (rho0*V=%.6g)\n"
+                "         wall particles=%zu  c=%.4g m/s  B=%.6g Pa  frame_dt=%.6g s  substeps/frame=%d  threads=%d\n",
+                solver.num_of_particles(), solver.num_of_particles() * spec.inacurate_CubicMeter_per_molecule,
+                spec.particle_spacing, spec.smoothing_radius, solver.particle_mass(),
+                params.target_density * spec.inacurate_CubicMeter_per_molecule, solver.boundary_positions.size(),
+                params.speed_of_sound,
+                solver.tait_B(), frame_dt, driver.compute_substeps(frame_dt), threads);
 
     std::ofstream stats_file;
     if (!out_dir.empty()) {

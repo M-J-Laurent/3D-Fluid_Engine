@@ -11,9 +11,10 @@ namespace sph {
 
 struct FluidSpec {
     real inacuracy_multiplier = 0;
-    long long inacurate_molecules_per_CubicMeter = 0;  // particles per m^3
-    real inacurate_CubicMeter_per_molecule = 0;          // m^3 per particle
-    real inacurate_radius = 0;                           // particle radius
+    long long inacurate_molecules_per_CubicMeter = 0;  // particles per m^3, truncated (informational)
+    real inacurate_CubicMeter_per_molecule = 0;          // V: m^3 of fluid per particle
+    real particle_spacing = 0;                           // cbrt(V): lattice spacing giving exactly 1/V per m^3
+    real inacurate_radius = 0;                           // radius of a sphere of volume V
     real smoothing_radius = 0;                           // = inacurate_radius * smoothing_rad_mult
 
     static FluidSpec water(int order_of_inacuracy, real smoothing_rad_mult);

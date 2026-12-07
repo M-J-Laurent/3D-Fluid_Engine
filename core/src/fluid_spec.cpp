@@ -32,6 +32,7 @@ FluidSpec FluidSpec::water(int order_of_inacuracy, real smoothing_rad_mult) {
     s.inacurate_molecules_per_CubicMeter =
         static_cast<long long>((1.0 / s.inacuracy_multiplier) * molecules_per_CubicMeter_accuratepart);
     s.inacurate_CubicMeter_per_molecule = s.inacuracy_multiplier * CubicMeter_per_molecule_accuratepart;
+    s.particle_spacing = std::cbrt(s.inacurate_CubicMeter_per_molecule);
     s.inacurate_radius =
         snapped(std::cbrt(s.inacurate_CubicMeter_per_molecule * (3.0 / (4.0 * PI))), 0.0001);
     s.smoothing_radius = s.inacurate_radius * smoothing_rad_mult;

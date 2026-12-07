@@ -1,7 +1,9 @@
 #pragma once
-// All tunables of the simulation. Defaults reproduce Fluid3D.gd exactly.
-// Field names intentionally match the GDScript names (typos included) so a
-// value can be carried between the two engines without translation.
+// All tunables of the simulation, in SI units (m, s, kg, Pa).
+// Names shared with Fluid3D.gd keep the GDScript spelling (typos included).
+// The physics now uses real units (see docs in solver.hpp). The old tuned
+// unitless constants (pressureMultiplier, viscocityStrength, mass = 1,
+// target_density = 11) no longer exist.
 
 #include <cstdint>
 #include <string>
@@ -20,29 +22,42 @@ struct SimParams {
     // --- Domain: box of size boundary_dim centred on boundary_pos. No ceiling. ---
     Vec3 boundary_dim{4.6, 1.8, 4.6};
     Vec3 boundary_pos{0, 0.1, 0};
-    // Fluid3D: volume:int = (l*w*h)/6 -- fraction of the box worth of particles.
-    real fill_volume_divisor = 6;
 
-    // --- Fluid model ---
-    real dampMultiplier = 0.9;      // wall restitution
-    real target_density = 11;
-    real pressureMultiplier = 450;
-    real viscocityStrength = 0.1;
-    real xsph_epsilon = 0.3;
-    real particle_mass = 1.0;       // initial per-particle mass (masses[] is per particle)
-    real gravConstant = 9.81;
+    // --- Initial fluid: a block of size fluid_dim centred on fluid_pos, filled
+    // on a cubic lattice at the particle spacing (so particles per m^3 is
+    // exact). Only whole particles fit, so the block is rounded down to a whole
+    // number of lattice cells. Default: 1.3 m of water over the whole floor. ---
+    Vec3 fluid_dim{4.6, 1.3, 4.6};
+    Vec3 fluid_pos{0, -0.15, 0};
+
+    // --- Fluid model (defaults: fresh water at ~20 C) ---
+    real target_density = 1000;        // rest density rho0 [kg/m^3]
+    real dynamic_viscosity = 1.0e-3;   // mu [Pa*s]
+    // Weakly-compressible equation of state (Tait): p = B((rho/rho0)^gamma - 1),
+    // B = rho0 c^2 / gamma. Real water has c ~ 1480 m/s. A lower c keeps the
+    // time step large; density error is roughly (v_max/c)^2, so c >= 10*v_max
+    // keeps it under ~1%. Raise c for accuracy runs (HPC), lower it for realtime.
+    real speed_of_sound = 60;          // c [m/s]
+    real tait_gamma = 7;
+    // Monaghan artificial viscosity alpha (dimensionless). A numerical
+    // stabilizer for weakly-compressible SPH, separate from the physical mu
+    // above. Typical 0.01-0.1. Lower is closer to inviscid real water.
+    real artificial_viscosity = 0.05;
+    real dampMultiplier = 0.9;         // wall restitution
+    real xsph_epsilon = 0.3;           // XSPH velocity smoothing (dimensionless)
+    real gravConstant = 9.81;          // [m/s^2]
 
     // --- Time stepping (RealtimeDriver / CFL) ---
     int physics_hz = 60;
     SubstepMode substep_mode = SubstepMode::PERFORMANCE;
-    real velocity_limit = 10.0;
-    real cfl_safety = 0.4;
+    real velocity_limit = 10.0;        // [m/s] safety clamp on particle speed
+    real cfl_safety = 0.4;             // dt <= cfl_safety * h / (c + velocity_limit)
     int max_substeps = 32;
     real min_fps = 30.0;                  // QUALITY mode
     real quality_budget_fraction = 0.8;   // QUALITY mode
 
     // --- Interaction (attract / repulse field) ---
-    real interact_force = 80;          // Fluid3D interactData[4]
+    real interact_force = 80;          // Fluid3D interactData[4], acceleration [m/s^2]
     real interact_radius_mult = 1.5;   // Fluid3D interactData[5]
 
     // --- Misc ---

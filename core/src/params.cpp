@@ -97,13 +97,15 @@ const std::map<std::string, Setter>& setters() {
         {"smoothing_rad_mult", real_field(&SimParams::smoothing_rad_mult)},
         {"boundary_dim", vec_field(&SimParams::boundary_dim)},
         {"boundary_pos", vec_field(&SimParams::boundary_pos)},
-        {"fill_volume_divisor", real_field(&SimParams::fill_volume_divisor)},
-        {"dampMultiplier", real_field(&SimParams::dampMultiplier)},
+        {"fluid_dim", vec_field(&SimParams::fluid_dim)},
+        {"fluid_pos", vec_field(&SimParams::fluid_pos)},
         {"target_density", real_field(&SimParams::target_density)},
-        {"pressureMultiplier", real_field(&SimParams::pressureMultiplier)},
-        {"viscocityStrength", real_field(&SimParams::viscocityStrength)},
+        {"dynamic_viscosity", real_field(&SimParams::dynamic_viscosity)},
+        {"speed_of_sound", real_field(&SimParams::speed_of_sound)},
+        {"tait_gamma", real_field(&SimParams::tait_gamma)},
+        {"artificial_viscosity", real_field(&SimParams::artificial_viscosity)},
+        {"dampMultiplier", real_field(&SimParams::dampMultiplier)},
         {"xsph_epsilon", real_field(&SimParams::xsph_epsilon)},
-        {"particle_mass", real_field(&SimParams::particle_mass)},
         {"gravConstant", real_field(&SimParams::gravConstant)},
         {"physics_hz", int_field(&SimParams::physics_hz)},
         {"substep_mode",
@@ -183,13 +185,15 @@ std::string dump_params(const SimParams& p) {
       << "smoothing_rad_mult = " << fmt_real(p.smoothing_rad_mult) << "\n"
       << "boundary_dim = " << vec(p.boundary_dim) << "\n"
       << "boundary_pos = " << vec(p.boundary_pos) << "\n"
-      << "fill_volume_divisor = " << fmt_real(p.fill_volume_divisor) << "\n"
-      << "dampMultiplier = " << fmt_real(p.dampMultiplier) << "\n"
+      << "fluid_dim = " << vec(p.fluid_dim) << "\n"
+      << "fluid_pos = " << vec(p.fluid_pos) << "\n"
       << "target_density = " << fmt_real(p.target_density) << "\n"
-      << "pressureMultiplier = " << fmt_real(p.pressureMultiplier) << "\n"
-      << "viscocityStrength = " << fmt_real(p.viscocityStrength) << "\n"
+      << "dynamic_viscosity = " << fmt_real(p.dynamic_viscosity) << "\n"
+      << "speed_of_sound = " << fmt_real(p.speed_of_sound) << "\n"
+      << "tait_gamma = " << fmt_real(p.tait_gamma) << "\n"
+      << "artificial_viscosity = " << fmt_real(p.artificial_viscosity) << "\n"
+      << "dampMultiplier = " << fmt_real(p.dampMultiplier) << "\n"
       << "xsph_epsilon = " << fmt_real(p.xsph_epsilon) << "\n"
-      << "particle_mass = " << fmt_real(p.particle_mass) << "\n"
       << "gravConstant = " << fmt_real(p.gravConstant) << "\n"
       << "physics_hz = " << p.physics_hz << "\n"
       << "substep_mode = " << (p.substep_mode == SubstepMode::PERFORMANCE ? "PERFORMANCE" : "QUALITY") << "\n"

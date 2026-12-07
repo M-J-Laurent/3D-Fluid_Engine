@@ -51,4 +51,9 @@ struct NeighborList {
 void build_neighbor_lists(const NeighborGrid& grid, const std::vector<Vec3>& positions, real radius,
                           NeighborList& out);
 
+// Cross search: for every query point q_i, all b with |q_i - grid_positions[b]| < radius,
+// where `grid` was built from grid_positions (e.g. fluid vs. boundary particles).
+void build_cross_neighbor_lists(const NeighborGrid& grid, const std::vector<Vec3>& grid_positions,
+                                const std::vector<Vec3>& queries, real radius, NeighborList& out);
+
 }  // namespace sph

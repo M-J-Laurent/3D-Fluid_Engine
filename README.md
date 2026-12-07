@@ -51,7 +51,10 @@ build/release/core/sph_run --dump-params
 ```
 
 Output folder: `params.cfg` (the exact parameters used), `stats.csv` (one row per frame),
-`frame_XXXXXX.csv` (`id,x,y,z,vx,vy,vz,density,mass`).
+`frame_XXXXXX.csv` (`id,x,y,z,vx,vy,vz,density,pressure,mass`). Everything is in SI units: m, s, kg, Pa.
+
+Accuracy runs: raise resolution with `--set order_of_inacuracy=25` (6.7 cm particles), and/or
+`--set speed_of_sound=...` (stiffer, closer to real water, smaller time step).
 
 ## HPC (Linux)
 

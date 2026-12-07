@@ -8,7 +8,7 @@
 
 namespace sph {
 
-// One row per particle: id,x,y,z,vx,vy,vz,density,mass
+// One row per particle: id,x,y,z,vx,vy,vz,density,pressure,mass  (SI units)
 bool write_frame_csv(const Solver& solver, const std::string& path, std::string* err);
 
 // Header line for stats rows (no trailing newline).

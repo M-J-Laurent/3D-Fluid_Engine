@@ -1,2 +1,13 @@
 # Godot 4+ specific ignores
 .godot/
+
+# C++ build output and simulation results (can be large; never commit)
+build/
+runs/
+
+# Local tool binaries: keep engines/SDKs outside the repo (see README)
+tools/
+*.exe
+*.zip
+
+CLAUDE.md

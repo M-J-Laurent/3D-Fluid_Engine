@@ -1,0 +1,40 @@
+{
+  // ---- Machine-specific tool locations (edit these on another machine) ----
+  // Godot lives OUTSIDE the repo. The godot-tools extension uses the normal exe
+  // (no console window pops up for the background language server). The tasks
+  // use the console exe so game output shows up in the VS Code terminal.
+  "godotTools.editorPath.godot4": "C:\\Users\\jayzs\\AppData\\Local\\Programs\\Godot\\4.3\\Godot_v4.3-stable_win64.exe",
+  "fluidEngine.godotConsolePath": "C:\\Users\\jayzs\\AppData\\Local\\Programs\\Godot\\4.3\\Godot_v4.3-stable_win64_console.exe",
+  // CMake + Ninja come bundled with Visual Studio; the compiler is MSYS2 UCRT64 g++.
+  "cmake.cmakePath": "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+  "cmake.environment": {
+    "PATH": "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\Ninja;C:\\msys64\\ucrt64\\bin;${env:PATH}"
+  },
+  "terminal.integrated.env.windows": {
+    "PATH": "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin;C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\Ninja;C:\\msys64\\ucrt64\\bin;${env:PATH}"
+  },
+  "terminal.integrated.defaultProfile.windows": "PowerShell",
+
+  // ---- Godot / GDScript ----
+  // Run the GDScript language server without opening the editor window (Godot 4.2+).
+  "godotTools.lsp.headless": true,
+
+  // ---- C++ ----
+  "cmake.useCMakePresets": "always",
+  "cmake.configureOnOpen": true,
+  "C_Cpp.default.configurationProvider": "ms-vscode.cmake-tools",
+
+  "files.exclude": {
+    "**/.godot": true,
+    "**/*.uid": true
+  },
+  "search.exclude": {
+    "build/**": true,
+    "runs/**": true
+  },
+  "files.associations": {
+    "*.cfg": "properties",
+    "*.tscn": "ini",
+    "*.tres": "ini"
+  }
+}

@@ -58,11 +58,10 @@ func affect():   set_highlight_state(HighlightState.NEIGHBOR)
 func deselect(): set_highlight_state(HighlightState.NORMAL)
 
 
-static func create(Position: Vector3, rad: float, fluidtype, bounds: Vector3, bound_position: Vector3, damp_multiplier: float, Fowner, id: int):
+static func create(Position: Vector3, rad: float, fluidtype, bounds: Vector3, bound_position: Vector3, damp_multiplier: float, id: int):
 	_ensure_materials()   # first particle triggers material creation
 	
 	var instance = Particle3D.new()
-	instance.owner = Fowner
 	instance.position = Position
 	instance.boundary = bounds
 	instance.boundPosition = bound_position
@@ -79,5 +78,4 @@ static func create(Position: Vector3, rad: float, fluidtype, bounds: Vector3, bo
 
 	instance.body.mesh = mesh
 	instance.add_child(instance.body)
-	instance.body.owner = Fowner
 	return instance

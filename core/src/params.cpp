@@ -1,0 +1,208 @@
+#include "sph/params.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <sstream>
+
+namespace sph {
+
+namespace {
+
+std::string trim(const std::string& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+    return s.substr(a, b - a);
+}
+
+bool parse_real(const std::string& s, real& out) {
+    std::string t = trim(s);
+    if (t.empty()) return false;
+    try {
+        size_t used = 0;
+        out = std::stod(t, &used);
+        return used == t.size();
+    } catch (...) {
+        return false;
+    }
+}
+
+bool parse_int(const std::string& s, long long& out) {
+    std::string t = trim(s);
+    if (t.empty()) return false;
+    try {
+        size_t used = 0;
+        out = std::stoll(t, &used);
+        return used == t.size();
+    } catch (...) {
+        return false;
+    }
+}
+
+bool parse_bool(const std::string& s, bool& out) {
+    std::string t = trim(s);
+    std::transform(t.begin(), t.end(), t.begin(), [](unsigned char c) { return std::tolower(c); });
+    if (t == "true" || t == "1" || t == "yes" || t == "on") { out = true; return true; }
+    if (t == "false" || t == "0" || t == "no" || t == "off") { out = false; return true; }
+    return false;
+}
+
+// Accepts "x, y, z", "(x, y, z)" or "Vector3(x, y, z)".
+bool parse_vec3(const std::string& s, Vec3& out) {
+    std::string t = trim(s);
+    if (t.rfind("Vector3", 0) == 0) t = t.substr(7);
+    if (!t.empty() && t.front() == '(' && t.back() == ')') t = t.substr(1, t.size() - 2);
+    std::stringstream ss(t);
+    std::string part;
+    real v[3];
+    int n = 0;
+    while (std::getline(ss, part, ',')) {
+        if (n >= 3 || !parse_real(part, v[n])) return false;
+        ++n;
+    }
+    if (n != 3) return false;
+    out = {v[0], v[1], v[2]};
+    return true;
+}
+
+using Setter = std::function<bool(SimParams&, const std::string&)>;
+
+template <typename T>
+Setter real_field(T SimParams::*f) {
+    return [f](SimParams& p, const std::string& v) { return parse_real(v, p.*f); };
+}
+template <typename T>
+Setter int_field(T SimParams::*f) {
+    return [f](SimParams& p, const std::string& v) {
+        long long x;
+        if (!parse_int(v, x)) return false;
+        p.*f = static_cast<T>(x);
+        return true;
+    };
+}
+Setter vec_field(Vec3 SimParams::*f) {
+    return [f](SimParams& p, const std::string& v) { return parse_vec3(v, p.*f); };
+}
+Setter bool_field(bool SimParams::*f) {
+    return [f](SimParams& p, const std::string& v) { return parse_bool(v, p.*f); };
+}
+
+const std::map<std::string, Setter>& setters() {
+    static const std::map<std::string, Setter> table = {
+        {"order_of_inacuracy", int_field(&SimParams::order_of_inacuracy)},
+        {"smoothing_rad_mult", real_field(&SimParams::smoothing_rad_mult)},
+        {"boundary_dim", vec_field(&SimParams::boundary_dim)},
+        {"boundary_pos", vec_field(&SimParams::boundary_pos)},
+        {"fill_volume_divisor", real_field(&SimParams::fill_volume_divisor)},
+        {"dampMultiplier", real_field(&SimParams::dampMultiplier)},
+        {"target_density", real_field(&SimParams::target_density)},
+        {"pressureMultiplier", real_field(&SimParams::pressureMultiplier)},
+        {"viscocityStrength", real_field(&SimParams::viscocityStrength)},
+        {"xsph_epsilon", real_field(&SimParams::xsph_epsilon)},
+        {"particle_mass", real_field(&SimParams::particle_mass)},
+        {"gravConstant", real_field(&SimParams::gravConstant)},
+        {"physics_hz", int_field(&SimParams::physics_hz)},
+        {"substep_mode",
+         [](SimParams& p, const std::string& v) {
+             std::string t = trim(v);
+             if (t == "PERFORMANCE") { p.substep_mode = SubstepMode::PERFORMANCE; return true; }
+             if (t == "QUALITY") { p.substep_mode = SubstepMode::QUALITY; return true; }
+             return false;
+         }},
+        {"velocity_limit", real_field(&SimParams::velocity_limit)},
+        {"cfl_safety", real_field(&SimParams::cfl_safety)},
+        {"max_substeps", int_field(&SimParams::max_substeps)},
+        {"min_fps", real_field(&SimParams::min_fps)},
+        {"quality_budget_fraction", real_field(&SimParams::quality_budget_fraction)},
+        {"interact_force", real_field(&SimParams::interact_force)},
+        {"interact_radius_mult", real_field(&SimParams::interact_radius_mult)},
+        {"seed", int_field(&SimParams::seed)},
+        {"debug", bool_field(&SimParams::debug)},
+    };
+    return table;
+}
+
+std::string fmt_real(real v) {
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "%.17g", v);
+    return buf;
+}
+
+}  // namespace
+
+bool set_param(SimParams& p, const std::string& key, const std::string& value, std::string* err) {
+    const auto& table = setters();
+    auto it = table.find(trim(key));
+    if (it == table.end()) {
+        if (err) *err = "unknown parameter '" + trim(key) + "'";
+        return false;
+    }
+    if (!it->second(p, value)) {
+        if (err) *err = "bad value for '" + trim(key) + "': '" + trim(value) + "'";
+        return false;
+    }
+    return true;
+}
+
+bool load_params_file(SimParams& p, const std::string& path, std::string* err) {
+    std::ifstream in(path);
+    if (!in) {
+        if (err) *err = "cannot open config '" + path + "'";
+        return false;
+    }
+    std::string line;
+    int lineno = 0;
+    while (std::getline(in, line)) {
+        ++lineno;
+        size_t hash = line.find('#');
+        if (hash != std::string::npos) line = line.substr(0, hash);
+        line = trim(line);
+        if (line.empty()) continue;
+        size_t eq = line.find('=');
+        if (eq == std::string::npos) {
+            if (err) *err = path + ":" + std::to_string(lineno) + ": expected 'key = value'";
+            return false;
+        }
+        std::string e;
+        if (!set_param(p, line.substr(0, eq), line.substr(eq + 1), &e)) {
+            if (err) *err = path + ":" + std::to_string(lineno) + ": " + e;
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string dump_params(const SimParams& p) {
+    std::ostringstream o;
+    auto vec = [](const Vec3& v) { return fmt_real(v.x) + ", " + fmt_real(v.y) + ", " + fmt_real(v.z); };
+    o << "order_of_inacuracy = " << p.order_of_inacuracy << "\n"
+      << "smoothing_rad_mult = " << fmt_real(p.smoothing_rad_mult) << "\n"
+      << "boundary_dim = " << vec(p.boundary_dim) << "\n"
+      << "boundary_pos = " << vec(p.boundary_pos) << "\n"
+      << "fill_volume_divisor = " << fmt_real(p.fill_volume_divisor) << "\n"
+      << "dampMultiplier = " << fmt_real(p.dampMultiplier) << "\n"
+      << "target_density = " << fmt_real(p.target_density) << "\n"
+      << "pressureMultiplier = " << fmt_real(p.pressureMultiplier) << "\n"
+      << "viscocityStrength = " << fmt_real(p.viscocityStrength) << "\n"
+      << "xsph_epsilon = " << fmt_real(p.xsph_epsilon) << "\n"
+      << "particle_mass = " << fmt_real(p.particle_mass) << "\n"
+      << "gravConstant = " << fmt_real(p.gravConstant) << "\n"
+      << "physics_hz = " << p.physics_hz << "\n"
+      << "substep_mode = " << (p.substep_mode == SubstepMode::PERFORMANCE ? "PERFORMANCE" : "QUALITY") << "\n"
+      << "velocity_limit = " << fmt_real(p.velocity_limit) << "\n"
+      << "cfl_safety = " << fmt_real(p.cfl_safety) << "\n"
+      << "max_substeps = " << p.max_substeps << "\n"
+      << "min_fps = " << fmt_real(p.min_fps) << "\n"
+      << "quality_budget_fraction = " << fmt_real(p.quality_budget_fraction) << "\n"
+      << "interact_force = " << fmt_real(p.interact_force) << "\n"
+      << "interact_radius_mult = " << fmt_real(p.interact_radius_mult) << "\n"
+      << "seed = " << p.seed << "\n"
+      << "debug = " << (p.debug ? "true" : "false") << "\n";
+    return o.str();
+}
+
+}  // namespace sph

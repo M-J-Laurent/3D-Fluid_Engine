@@ -95,13 +95,11 @@ func _generate_water(l,w, _position):
 #	print(get_tree())
 	for i in range(num_of_particles):
 #		await get_tree().create_timer(0.01).timeout
-		var Fowner = get_tree().edited_scene_root
 #		print(get_tree().edited_scene_root)
 #		var curparticle=Particle2D.new()
 #		curparticle.owner = get_tree().edited_scene_root
 #		Particles.append(curparticle.create(edge.x - rng.randf_range(0,l-(2*inacurate_radius)), edge.y - rng.randf_range(0,h-(2*inacurate_radius)), inacurate_radius, fluidType, boundary_dim, boundary_pos, dampMultiplier, Fowner))
-		Particles.append(Particle2D.create1(edge.x - rng.randf_range(0,l-(2*inacurate_radius)), edge.y - rng.randf_range(0,w-(2*inacurate_radius)), inacurate_radius, fluidType, boundary_dim, boundary_pos, dampMultiplier, Fowner))
-		Particles[i].owner = Fowner
+		Particles.append(Particle2D.create1(edge.x - rng.randf_range(0,l-(2*inacurate_radius)), edge.y - rng.randf_range(0,w-(2*inacurate_radius)), inacurate_radius, fluidType, boundary_dim, boundary_pos, dampMultiplier))
 		add_child(Particles[i])
 #		Particles[i].owner = get_tree().edited_scene_root
 		

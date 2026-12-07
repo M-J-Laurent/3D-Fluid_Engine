@@ -1,0 +1,101 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    // ===================== C++ core =====================
+    {
+      "label": "core: configure",
+      "type": "shell",
+      "command": "cmake --preset release; cmake --preset debug",
+      "problemMatcher": []
+    },
+    {
+      "label": "core: build (release)",
+      "type": "shell",
+      "command": "cmake --preset release; cmake --build --preset release",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": { "base": "$gcc", "fileLocation": "absolute" }
+    },
+    {
+      "label": "core: build (debug)",
+      "type": "shell",
+      "command": "cmake --preset debug; cmake --build --preset debug",
+      "group": "build",
+      "problemMatcher": { "base": "$gcc", "fileLocation": "absolute" }
+    },
+    {
+      "label": "core: test",
+      "type": "shell",
+      "command": "ctest --preset release",
+      "dependsOn": "core: build (release)",
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": []
+    },
+
+    // ===================== Headless sim runs =====================
+    {
+      "label": "sim: run default (10 s, log only)",
+      "type": "shell",
+      "command": "${workspaceFolder}/build/release/core/sph_run.exe --config configs/default.cfg --frames 600",
+      "dependsOn": "core: build (release)",
+      "problemMatcher": []
+    },
+    {
+      "label": "sim: run default + export to runs/default",
+      "type": "shell",
+      "command": "${workspaceFolder}/build/release/core/sph_run.exe --config configs/default.cfg --frames 600 --every 10 --out runs/default",
+      "dependsOn": "core: build (release)",
+      "problemMatcher": []
+    },
+    {
+      "label": "sim: run custom config…",
+      "type": "shell",
+      "command": "${workspaceFolder}/build/release/core/sph_run.exe --config ${input:configFile} --frames ${input:frames} --every 10 --out runs/${input:runName}",
+      "dependsOn": "core: build (release)",
+      "problemMatcher": []
+    },
+
+    // ===================== Godot (reference implementation / viewer) =====================
+    {
+      "label": "godot: run 3D sim",
+      "type": "process",
+      "command": "${config:fluidEngine.godotConsolePath}",
+      "args": ["--path", "${workspaceFolder}/godot", "res://scenes/simulation_3d.tscn"],
+      "problemMatcher": []
+    },
+    {
+      "label": "godot: run main menu",
+      "type": "process",
+      "command": "${config:fluidEngine.godotConsolePath}",
+      "args": ["--path", "${workspaceFolder}/godot"],
+      "problemMatcher": []
+    },
+    {
+      "label": "godot: headless smoke test (3D sim, 300 frames)",
+      "type": "process",
+      "command": "${config:fluidEngine.godotConsolePath}",
+      "args": ["--headless", "--path", "${workspaceFolder}/godot", "--quit-after", "300", "res://scenes/simulation_3d.tscn"],
+      "problemMatcher": []
+    },
+    {
+      // Not headless on purpose: .glsl compute shaders can only be imported with a GPU.
+      // A Godot window flashes up while it imports, then closes.
+      "label": "godot: reimport assets",
+      "type": "process",
+      "command": "${config:fluidEngine.godotConsolePath}",
+      "args": ["--path", "${workspaceFolder}/godot", "--import"],
+      "problemMatcher": []
+    },
+    {
+      "label": "godot: open editor (escape hatch)",
+      "type": "process",
+      "command": "${config:fluidEngine.godotConsolePath}",
+      "args": ["--path", "${workspaceFolder}/godot", "--editor"],
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    { "id": "configFile", "type": "promptString", "description": "Config file", "default": "configs/default.cfg" },
+    { "id": "frames", "type": "promptString", "description": "Frames to simulate", "default": "600" },
+    { "id": "runName", "type": "promptString", "description": "Output folder name under runs/", "default": "custom" }
+  ]
+}

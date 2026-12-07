@@ -34,9 +34,8 @@ func _process(delta):
 #		velocity.y *= -1 * dampMultiplier
 
 
-static func create1(x:float,y:float, rad:float, fluidtype, bounds:Vector2, bound_position:Vector2, damp_multiplier:float, Fowner):
+static func create1(x:float,y:float, rad:float, fluidtype, bounds:Vector2, bound_position:Vector2, damp_multiplier:float):
 	var instance = Particle2D.new() 
-	instance.owner= Fowner
 	instance.position =  Vector2(x,y)
 #	instance.boundary=bounds
 #	instance.boundPosition=bound_position
@@ -56,13 +55,11 @@ static func create1(x:float,y:float, rad:float, fluidtype, bounds:Vector2, bound
 
 	instance.body.mesh= mesh
 	instance.add_child(instance.body)
-	instance.body.owner = Fowner
 #	instance.colision.shape = shape
 	return instance
 	
-static func create(x:float,y:float, rad:float, fluidtype, Fowner):
+static func create(x:float,y:float, rad:float, fluidtype):
 	var instance = Particle2D.new() 
-	instance.owner= Fowner
 	instance.global_position =  Vector2(x,y)
 	instance.radius=rad
 	
@@ -79,6 +76,5 @@ static func create(x:float,y:float, rad:float, fluidtype, Fowner):
 
 	instance.body.mesh= mesh
 	instance.add_child(instance.body)
-	instance.body.owner = Fowner
 #	instance.colision.shape = shape
 	return instance

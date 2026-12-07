@@ -1,0 +1,150 @@
+// sph_run: headless SPH runner for local runs and HPC batch jobs.
+//
+//   sph_run --config configs/default.cfg --frames 600 --out runs/test --every 10
+//
+// Advances `frames` fixed frames of 1/physics_hz seconds, using the same CFL
+// substepping as the realtime driver. With --out it writes the effective
+// config (params.cfg), per-frame stats (stats.csv) and particle snapshots
+// (frame_XXXXXX.csv). Exit code: 0 ok, 1 usage/config error, 2 non-finite state.
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+#include "sph/io.hpp"
+#include "sph/params.hpp"
+#include "sph/solver.hpp"
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+namespace fs = std::filesystem;
+
+namespace {
+
+void usage() {
+    std::puts(
+        "usage: sph_run [options]\n"
+        "  --config FILE      load 'key = value' parameters (see configs/default.cfg)\n"
+        "  --set KEY=VALUE    override one parameter (repeatable, applied after --config)\n"
+        "  --frames N         frames to simulate (default 600 = 10 s at 60 Hz)\n"
+        "  --out DIR          write params.cfg, stats.csv and particle frames to DIR\n"
+        "  --every K          write a particle frame every K frames (default 1; 0 = none)\n"
+        "  --log-every K      print a stats line every K frames (default physics_hz)\n"
+        "  --threads N        OpenMP threads (default: all)\n"
+        "  --dump-params      print the effective parameters and exit\n"
+        "  --quiet            only print the summary\n");
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    sph::SimParams params;
+    long long frames = 600;
+    long long every = 1;
+    long long log_every = -1;
+    std::string out_dir;
+    bool quiet = false, dump = false;
+    std::string err;
+
+    for (int a = 1; a < argc; ++a) {
+        std::string arg = argv[a];
+        auto next = [&](const char* what) -> std::string {
+            if (a + 1 >= argc) {
+                std::fprintf(stderr, "missing value for %s\n", what);
+                std::exit(1);
+            }
+            return argv[++a];
+        };
+        if (arg == "--help" || arg == "-h") { usage(); return 0; }
+        else if (arg == "--config") {
+            if (!sph::load_params_file(params, next("--config"), &err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        } else if (arg == "--set") {
+            std::string kv = next("--set");
+            size_t eq = kv.find('=');
+            if (eq == std::string::npos || !sph::set_param(params, kv.substr(0, eq), kv.substr(eq + 1), &err)) {
+                std::fprintf(stderr, "--set %s: %s\n", kv.c_str(), eq == std::string::npos ? "expected KEY=VALUE" : err.c_str());
+                return 1;
+            }
+        } else if (arg == "--frames") frames = std::atoll(next("--frames").c_str());
+        else if (arg == "--out") out_dir = next("--out");
+        else if (arg == "--every") every = std::atoll(next("--every").c_str());
+        else if (arg == "--log-every") log_every = std::atoll(next("--log-every").c_str());
+        else if (arg == "--threads") {
+            int t = std::atoi(next("--threads").c_str());
+#ifdef _OPENMP
+            if (t > 0) omp_set_num_threads(t);
+#else
+            (void)t;
+#endif
+        } else if (arg == "--dump-params") dump = true;
+        else if (arg == "--quiet") quiet = true;
+        else { std::fprintf(stderr, "unknown option '%s'\n", arg.c_str()); usage(); return 1; }
+    }
+
+    if (dump) { std::fputs(sph::dump_params(params).c_str(), stdout); return 0; }
+    if (log_every < 0) log_every = params.physics_hz;
+
+    sph::Solver solver(params);
+    solver.generate_water();
+    sph::RealtimeDriver driver(solver);
+    const double frame_dt = 1.0 / params.physics_hz;
+
+    int threads = 1;
+#ifdef _OPENMP
+    threads = omp_get_max_threads();
+#endif
+    const auto& spec = solver.spec();
+    std::printf("sph_run: %d particles  h=%.6g  r=%.6g  particles/m^3=%lld  frame_dt=%.6g  substeps/frame=%d  threads=%d\n",
+                solver.num_of_particles(), spec.smoothing_radius, spec.inacurate_radius,
+                spec.inacurate_molecules_per_CubicMeter, frame_dt, driver.compute_substeps(frame_dt), threads);
+
+    std::ofstream stats_file;
+    if (!out_dir.empty()) {
+        std::error_code ec;
+        fs::create_directories(out_dir, ec);
+        if (ec) { std::fprintf(stderr, "cannot create '%s': %s\n", out_dir.c_str(), ec.message().c_str()); return 1; }
+        std::ofstream(fs::path(out_dir) / "params.cfg") << sph::dump_params(params);
+        stats_file.open(fs::path(out_dir) / "stats.csv");
+        stats_file << sph::stats_csv_header() << "\n";
+    }
+    auto write_frame = [&](long long f) {
+        if (out_dir.empty() || every <= 0 || f % every != 0) return true;
+        char name[64];
+        std::snprintf(name, sizeof name, "frame_%06lld.csv", f);
+        if (!sph::write_frame_csv(solver, (fs::path(out_dir) / name).string(), &err)) {
+            std::fprintf(stderr, "%s\n", err.c_str());
+            return false;
+        }
+        return true;
+    };
+
+    if (!write_frame(0)) return 1;
+    if (!quiet) std::printf("%s\n", sph::stats_csv_header().c_str());
+
+    const auto t_start = std::chrono::steady_clock::now();
+    long long total_substeps = 0;
+    sph::SimStats s;
+    for (long long f = 1; f <= frames; ++f) {
+        const int sub = driver.tick(frame_dt);
+        total_substeps += sub;
+        s = solver.compute_stats();
+        const std::string row = sph::stats_csv_row(f, solver.time, sub, s);
+        if (stats_file) stats_file << row << "\n";
+        if (!quiet && log_every > 0 && (f % log_every == 0 || f == frames)) std::printf("%s\n", row.c_str());
+        if (!write_frame(f)) return 1;
+        if (s.non_finite > 0) {
+            std::fprintf(stderr, "non-finite state at frame %lld (%d particles), stopping\n", f, s.non_finite);
+            return 2;
+        }
+    }
+    const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
+    std::printf("done: %lld frames, %lld substeps, sim time %.4g s, wall %.4g s (%.3g ms/substep), above_domain=%d\n",
+                frames, total_substeps, solver.time, wall, total_substeps ? 1000.0 * wall / total_substeps : 0.0,
+                s.above_domain);
+    return 0;
+}

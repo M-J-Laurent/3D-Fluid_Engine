@@ -268,7 +268,8 @@ func _generate_water(l, w, h, _position):
 		hashParticles[i] = PackedInt32Array()
 	neighbor_offsets.resize(num_of_particles + 1)
 	
-	var Fowner = get_tree().edited_scene_root
+	# Generated particles are runtime state, not scene content: no owner, so the
+	# editor never saves them into the .tscn.
 	# Corner of the box, offset inward by inacurate_radius so particles don't spawn in walls
 	var start_corner = _position - Vector3(l, h, w) * 0.5 + Vector3.ONE * inacurate_radius
 	var usable_dims = Vector3(l, h, w) - Vector3.ONE * (2 * inacurate_radius)
@@ -294,9 +295,8 @@ func _generate_water(l, w, h, _position):
 					rng.randf_range(-jitter, jitter)
 				)
 				positions[idx] = p
-				var cur = Particle3D.create(p, inacurate_radius*particle_visual_scale, fluidType, boundary_dim, boundary_pos, dampMultiplier, Fowner, idx)
+				var cur = Particle3D.create(p, inacurate_radius*particle_visual_scale, fluidType, boundary_dim, boundary_pos, dampMultiplier, idx)
 				allParticles.append(cur)
-				allParticles[idx].owner = Fowner
 				add_child(cur)
 				idx += 1
 	
@@ -309,9 +309,8 @@ func _generate_water(l, w, h, _position):
 			top_edge.z + rng.randf_range(-w * 0.5 + inacurate_radius, w * 0.5 - inacurate_radius)
 		)
 		positions[idx] = p
-		var cur = Particle3D.create(p, inacurate_radius*particle_visual_scale, fluidType, boundary_dim, boundary_pos, dampMultiplier, Fowner, idx)
+		var cur = Particle3D.create(p, inacurate_radius*particle_visual_scale, fluidType, boundary_dim, boundary_pos, dampMultiplier, idx)
 		allParticles.append(cur)
-		allParticles[idx].owner = Fowner
 		add_child(cur)
 		idx += 1
 

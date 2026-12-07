@@ -29,7 +29,29 @@
     },
     {
       // Requires the godot-tools extension. Breakpoints in .gd files work.
-      "name": "Godot: debug 3D sim",
+      "name": "Godot: debug fluid sim (C++)",
+      "type": "godot",
+      "request": "launch",
+      "project": "${workspaceFolder}/godot",
+      "scene": "res://scenes/fluid_sim.tscn",
+      "preLaunchTask": "core: build (release)"
+    },
+    {
+      // Debug the C++ extension itself: gdb attached to Godot running the scene.
+      // Use the debug preset so the DLL has symbols (cmake --preset debug; cmake --build --preset debug).
+      "name": "C++: debug FluidSim extension in Godot (gdb)",
+      "type": "cppdbg",
+      "request": "launch",
+      "program": "${config:fluidEngine.godotConsolePath}",
+      "args": ["--path", "${workspaceFolder}/godot", "res://scenes/fluid_sim.tscn"],
+      "cwd": "${workspaceFolder}",
+      "MIMode": "gdb",
+      "miDebuggerPath": "C:\\msys64\\ucrt64\\bin\\gdb.exe",
+      "setupCommands": [{ "text": "-enable-pretty-printing", "ignoreFailures": true }],
+      "preLaunchTask": "core: build (debug)"
+    },
+    {
+      "name": "Godot: debug old GDScript sim (reference)",
       "type": "godot",
       "request": "launch",
       "project": "${workspaceFolder}/godot",

@@ -3,6 +3,7 @@ project(FluidEngine LANGUAGES CXX)
 
 option(SPH_USE_OPENMP "Parallelize the solver with OpenMP" ON)
 option(SPH_BUILD_TESTS "Build the core test suite" ON)
+option(SPH_BUILD_GODOT "Build the Godot GDExtension (renderer front-end)" ON)
 option(SPH_NATIVE "Optimize for this machine's CPU (-march=native); turn on for HPC builds on the compute node" OFF)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -19,3 +20,7 @@ if(SPH_BUILD_TESTS)
 endif()
 
 add_subdirectory(core)
+
+if(SPH_BUILD_GODOT)
+  add_subdirectory(extension)
+endif()

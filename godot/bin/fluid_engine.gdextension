@@ -1,0 +1,12 @@
+[configuration]
+
+entry_symbol = "fluid_engine_library_init"
+compatibility_minimum = "4.3"
+
+[libraries]
+
+; Built by CMake (target fluid_engine) into this folder. The binaries are gitignored.
+windows.debug.x86_64 = "res://bin/fluid_engine.dll"
+windows.release.x86_64 = "res://bin/fluid_engine.dll"
+linux.debug.x86_64 = "res://bin/fluid_engine.so"
+linux.release.x86_64 = "res://bin/fluid_engine.so"

@@ -1,0 +1,128 @@
+#pragma once
+// FluidSim: Godot node that runs the C++ SPH core and renders it.
+//
+// Physics runs in _physics_process through sph::RealtimeDriver (fixed delta,
+// CFL substeps, pause/step). _process only draws: one MultiMesh for every
+// particle (a single draw call), with interpolation between physics ticks and
+// optional colouring by speed / pressure / density.
+//
+// The GDScript-facing API mirrors Fluid3D.gd where scripts used it:
+// queue_interaction(dict), pause/resume/toggle_pause/step, selection_changed.
+
+#include <memory>
+
+#include <godot_cpp/classes/mesh_instance3d.hpp>
+#include <godot_cpp/classes/multi_mesh.hpp>
+#include <godot_cpp/classes/multi_mesh_instance3d.hpp>
+#include <godot_cpp/classes/node3d.hpp>
+#include <godot_cpp/classes/standard_material3d.hpp>
+#include <godot_cpp/variant/dictionary.hpp>
+#include <godot_cpp/variant/packed_float32_array.hpp>
+#include <godot_cpp/variant/packed_vector3_array.hpp>
+
+#include "sph/solver.hpp"
+
+namespace godot {
+
+class FluidSim : public Node3D {
+    GDCLASS(FluidSim, Node3D)
+
+public:
+    enum InteractionType {
+        SELECT_AT_RAY = 0,
+        CLEAR_SELECTION = 1,
+        ATTRACT_REPULSE_START = 2,
+        ATTRACT_REPULSE_UPDATE = 3,
+        ATTRACT_REPULSE_STOP = 4,
+    };
+    enum ColorMode {
+        COLOR_NONE = 0,
+        COLOR_SPEED = 1,
+        COLOR_PRESSURE = 2,
+        COLOR_DENSITY = 3,
+    };
+
+    FluidSim();
+    ~FluidSim() override;
+
+    void _ready() override;
+    void _physics_process(double delta) override;
+    void _process(double delta) override;
+
+    // --- Properties ---
+    void set_config_file(const String& path);
+    String get_config_file() const { return config_file_; }
+    void set_color_mode(ColorMode m) { color_mode_ = m; }
+    ColorMode get_color_mode() const { return color_mode_; }
+    void set_particle_visual_scale(double s);
+    double get_particle_visual_scale() const { return particle_visual_scale_; }
+    void set_enable_interpolation(bool on) { enable_interpolation_ = on; }
+    bool get_enable_interpolation() const { return enable_interpolation_; }
+    void set_show_walls(bool on);
+    bool get_show_walls() const { return show_walls_; }
+    void set_debug(bool on) { debug_ = on; }
+    bool get_debug() const { return debug_; }
+
+    // --- Control ---
+    void queue_interaction(const Dictionary& interaction);
+    void pause();
+    void resume();
+    void toggle_pause();
+    void step(int count);
+    bool is_paused() const;
+    void reset();
+    bool set_param(const String& key, const String& value);  // applied on next reset()
+    String get_params_text() const;
+    void cycle_color_mode();
+
+    // --- Data access (SI units) ---
+    int get_particle_count() const;
+    Vector3 get_particle_position(int i) const;
+    Vector3 get_particle_velocity(int i) const;
+    double get_particle_density(int i) const;
+    double get_particle_pressure(int i) const;
+    int get_particle_neighbor_count(int i) const;
+    int get_selected_particle() const;
+    PackedVector3Array get_positions() const;
+    Dictionary get_stats() const;
+    double get_smoothing_radius() const;
+    double get_target_density() const;
+    double get_density_ewma() const;
+
+protected:
+    static void _bind_methods();
+
+private:
+    bool valid_index(int i) const;
+    void build_solver();
+    void build_visuals();
+    void draw_walls();
+    void update_particle_buffer();
+    void update_interaction_marker();
+    Color color_for(int i) const;
+
+    String config_file_ = "../configs/default.cfg";
+    ColorMode color_mode_ = COLOR_SPEED;
+    double particle_visual_scale_ = 0.7;
+    bool enable_interpolation_ = true;
+    bool show_walls_ = true;
+    bool debug_ = false;
+
+    sph::SimParams params_;
+    std::unique_ptr<sph::Solver> solver_;
+    std::unique_ptr<sph::RealtimeDriver> driver_;
+    sph::SimStats stats_;
+    int last_substeps_ = 0;
+    int last_selected_ = -1;
+
+    MultiMeshInstance3D* particles_node_ = nullptr;
+    Ref<MultiMesh> multimesh_;
+    MeshInstance3D* walls_node_ = nullptr;
+    MeshInstance3D* marker_node_ = nullptr;
+    PackedFloat32Array buffer_;
+};
+
+}  // namespace godot
+
+VARIANT_ENUM_CAST(FluidSim::InteractionType);
+VARIANT_ENUM_CAST(FluidSim::ColorMode);

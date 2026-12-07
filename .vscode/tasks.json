@@ -54,26 +54,36 @@
       "problemMatcher": []
     },
 
-    // ===================== Godot (reference implementation / viewer) =====================
+    // ===================== Godot: renderer for the C++ core =====================
+    // Close any running Godot window before rebuilding: Windows locks the loaded DLL.
     {
-      "label": "godot: run 3D sim",
+      "label": "godot: run fluid sim (C++)",
       "type": "process",
       "command": "${config:fluidEngine.godotConsolePath}",
-      "args": ["--path", "${workspaceFolder}/godot", "res://scenes/simulation_3d.tscn"],
+      "args": ["--path", "${workspaceFolder}/godot", "res://scenes/fluid_sim.tscn"],
+      "dependsOn": "core: build (release)",
+      "problemMatcher": []
+    },
+    {
+      "label": "godot: smoke test fluid sim (headless)",
+      "type": "process",
+      "command": "${config:fluidEngine.godotConsolePath}",
+      "args": ["--headless", "--path", "${workspaceFolder}/godot", "--script", "res://scripts/Tests/fluid_sim_smoke.gd"],
+      "dependsOn": "core: build (release)",
       "problemMatcher": []
     },
     {
       "label": "godot: run main menu",
       "type": "process",
       "command": "${config:fluidEngine.godotConsolePath}",
-      "args": ["--path", "${workspaceFolder}/godot"],
+      "args": ["--path", "${workspaceFolder}/godot", "res://scenes/menu.tscn"],
       "problemMatcher": []
     },
     {
-      "label": "godot: headless smoke test (3D sim, 300 frames)",
+      "label": "godot: run old GDScript sim (reference)",
       "type": "process",
       "command": "${config:fluidEngine.godotConsolePath}",
-      "args": ["--headless", "--path", "${workspaceFolder}/godot", "--quit-after", "300", "res://scenes/simulation_3d.tscn"],
+      "args": ["--path", "${workspaceFolder}/godot", "res://scenes/simulation_3d.tscn"],
       "problemMatcher": []
     },
     {

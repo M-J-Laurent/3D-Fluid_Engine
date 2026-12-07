@@ -7,11 +7,14 @@
   "fluidEngine.godotConsolePath": "C:\\Users\\jayzs\\AppData\\Local\\Programs\\Godot\\4.3\\Godot_v4.3-stable_win64_console.exe",
   // CMake + Ninja come bundled with Visual Studio; the compiler is MSYS2 UCRT64 g++.
   "cmake.cmakePath": "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+  // godot-cpp (Godot C++ bindings, tag godot-4.3-stable) also lives outside the repo.
   "cmake.environment": {
-    "PATH": "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\Ninja;C:\\msys64\\ucrt64\\bin;${env:PATH}"
+    "PATH": "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\Ninja;C:\\msys64\\ucrt64\\bin;${env:PATH}",
+    "GODOT_CPP_DIR": "C:\\Users\\jayzs\\AppData\\Local\\Programs\\godot-cpp\\4.3"
   },
   "terminal.integrated.env.windows": {
-    "PATH": "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin;C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\Ninja;C:\\msys64\\ucrt64\\bin;${env:PATH}"
+    "PATH": "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin;C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\Ninja;C:\\msys64\\ucrt64\\bin;${env:PATH}",
+    "GODOT_CPP_DIR": "C:\\Users\\jayzs\\AppData\\Local\\Programs\\godot-cpp\\4.3"
   },
   "terminal.integrated.defaultProfile.windows": "PowerShell",
 

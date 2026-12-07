@@ -1,4 +1,6 @@
-add_library(sph_core
+# The solver is compiled once, as an object library, and then used both by
+# the static library (CLI, tests, HPC) and by the Godot extension DLL.
+add_library(sph_core_obj OBJECT
   src/fluid_spec.cpp
   src/interaction.cpp
   src/io.cpp
@@ -6,24 +8,34 @@ add_library(sph_core
   src/params.cpp
   src/solver.cpp
 )
-target_include_directories(sph_core PUBLIC include)
+target_include_directories(sph_core_obj PUBLIC include)
+set_target_properties(sph_core_obj PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  target_compile_options(sph_core PRIVATE -Wall -Wextra -Wpedantic)
+  target_compile_options(sph_core_obj PRIVATE -Wall -Wextra -Wpedantic)
   if(SPH_NATIVE)
-    target_compile_options(sph_core PUBLIC -march=native)
+    target_compile_options(sph_core_obj PUBLIC -march=native)
   endif()
 elseif(MSVC)
-  target_compile_options(sph_core PRIVATE /W4 /permissive-)
+  target_compile_options(sph_core_obj PRIVATE /W4 /permissive-)
 endif()
 
+set(SPH_HAVE_OPENMP OFF)
 if(SPH_USE_OPENMP)
   find_package(OpenMP)
   if(OpenMP_CXX_FOUND)
-    target_link_libraries(sph_core PUBLIC OpenMP::OpenMP_CXX)
+    set(SPH_HAVE_OPENMP ON)
+    target_compile_options(sph_core_obj PUBLIC ${OpenMP_CXX_FLAGS})
   else()
     message(WARNING "OpenMP not found; building single-threaded")
   endif()
+endif()
+set(SPH_HAVE_OPENMP ${SPH_HAVE_OPENMP} PARENT_SCOPE)
+
+add_library(sph_core STATIC $<TARGET_OBJECTS:sph_core_obj>)
+target_link_libraries(sph_core PUBLIC sph_core_obj)
+if(SPH_HAVE_OPENMP)
+  target_link_libraries(sph_core PUBLIC OpenMP::OpenMP_CXX)
 endif()
 
 add_executable(sph_run apps/sph_run.cpp)

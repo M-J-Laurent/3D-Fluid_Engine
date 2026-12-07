@@ -1,0 +1,443 @@
+#include "fluid_sim.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+
+#include <godot_cpp/classes/base_material3d.hpp>
+#include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/immediate_mesh.hpp>
+#include <godot_cpp/classes/mesh.hpp>
+#include <godot_cpp/classes/project_settings.hpp>
+#include <godot_cpp/classes/sphere_mesh.hpp>
+#include <godot_cpp/core/class_db.hpp>
+#include <godot_cpp/variant/utility_functions.hpp>
+
+#include "sph/params.hpp"
+
+namespace godot {
+
+namespace {
+
+Vector3 to_godot(const sph::Vec3& v) {
+    return Vector3(static_cast<real_t>(v.x), static_cast<real_t>(v.y), static_cast<real_t>(v.z));
+}
+sph::Vec3 to_sph(const Vector3& v) { return {v.x, v.y, v.z}; }
+std::string to_std(const String& s) { return std::string(s.utf8().get_data()); }
+
+// Blue -> cyan -> green -> yellow -> red for t in [0, 1].
+Color ramp(double t) {
+    t = std::clamp(t, 0.0, 1.0);
+    const double r = std::clamp(4 * t - 2, 0.0, 1.0);
+    const double g = t < 0.75 ? std::clamp(4 * t, 0.0, 1.0) : std::clamp(4 - 4 * t, 0.0, 1.0);
+    const double b = std::clamp(2 - 4 * t, 0.0, 1.0);
+    return Color(static_cast<float>(r), static_cast<float>(g), static_cast<float>(b));
+}
+
+const Color kWater(0.15f, 0.45f, 0.95f);
+const Color kSelected(1.0f, 0.1f, 0.1f);
+const Color kNeighbor(1.0f, 0.9f, 0.1f);
+
+}  // namespace
+
+FluidSim::FluidSim() = default;
+FluidSim::~FluidSim() = default;
+
+// ---------------------------------------------------------------------------
+// Setup
+
+void FluidSim::_ready() {
+    if (Engine::get_singleton()->is_editor_hint()) return;  // never simulate inside the editor
+    build_solver();
+    build_visuals();
+}
+
+void FluidSim::build_solver() {
+    params_ = sph::SimParams{};
+    // Resolve the config path: res:// and user:// via Godot, relative paths
+    // against the Godot project folder (so "../configs/x.cfg" reaches the repo).
+    String path = config_file_;
+    if (!path.is_empty()) {
+        if (path.begins_with("res://") || path.begins_with("user://")) {
+            path = ProjectSettings::get_singleton()->globalize_path(path);
+        } else if (path.is_relative_path()) {
+            path = ProjectSettings::get_singleton()->globalize_path("res://").path_join(path).simplify_path();
+        }
+        std::string err;
+        if (!sph::load_params_file(params_, to_std(path), &err)) {
+            UtilityFunctions::push_error("FluidSim: ", String(err.c_str()), " (using defaults)");
+            params_ = sph::SimParams{};
+        }
+    }
+    params_.debug = params_.debug || debug_;
+    solver_ = std::make_unique<sph::Solver>(params_);
+    solver_->generate_water();
+    driver_ = std::make_unique<sph::RealtimeDriver>(*solver_);
+    Engine::get_singleton()->set_physics_ticks_per_second(params_.physics_hz);
+    stats_ = solver_->compute_stats();
+    last_selected_ = -1;
+    if (debug_) {
+        UtilityFunctions::print("FluidSim: ", solver_->num_of_particles(), " particles, ",
+                                static_cast<int64_t>(solver_->boundary_positions.size()), " wall particles, config ",
+                                path);
+    }
+}
+
+void FluidSim::build_visuals() {
+    if (!particles_node_) {
+        particles_node_ = memnew(MultiMeshInstance3D);
+        particles_node_->set_name("Particles");
+        add_child(particles_node_);
+    }
+    Ref<SphereMesh> sphere;
+    sphere.instantiate();
+    const double radius = solver_->spec().inacurate_radius * particle_visual_scale_;
+    sphere->set_radius(static_cast<float>(radius));
+    sphere->set_height(static_cast<float>(2 * radius));
+    sphere->set_radial_segments(12);
+    sphere->set_rings(6);
+    Ref<StandardMaterial3D> mat;
+    mat.instantiate();
+    mat->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
+    mat->set_roughness(0.3f);
+    sphere->surface_set_material(0, mat);
+
+    multimesh_.instantiate();
+    multimesh_->set_transform_format(MultiMesh::TRANSFORM_3D);
+    multimesh_->set_use_colors(true);
+    multimesh_->set_mesh(sphere);
+    multimesh_->set_instance_count(solver_->num_of_particles());
+    particles_node_->set_multimesh(multimesh_);
+    buffer_.resize(static_cast<int64_t>(solver_->num_of_particles()) * 16);
+
+    draw_walls();
+
+    if (!marker_node_) {
+        marker_node_ = memnew(MeshInstance3D);
+        marker_node_->set_name("InteractionMarker");
+        add_child(marker_node_);
+    }
+    Ref<SphereMesh> marker;
+    marker.instantiate();
+    const double mr = solver_->smoothing_radius() * params_.interact_radius_mult;
+    marker->set_radius(static_cast<float>(mr));
+    marker->set_height(static_cast<float>(2 * mr));
+    Ref<StandardMaterial3D> mm;
+    mm.instantiate();
+    mm->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+    mm->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+    mm->set_albedo(Color(1, 0.3f, 0.3f, 0.15f));
+    marker->surface_set_material(0, mm);
+    marker_node_->set_mesh(marker);
+    marker_node_->set_visible(false);
+
+    update_particle_buffer();
+}
+
+void FluidSim::draw_walls() {
+    if (!walls_node_) {
+        walls_node_ = memnew(MeshInstance3D);
+        walls_node_->set_name("Walls");
+        add_child(walls_node_);
+    }
+    // Wireframe of the container (no ceiling: the top edges are drawn faint).
+    Ref<ImmediateMesh> im;
+    im.instantiate();
+    const sph::Vec3 lo = params_.boundary_pos - params_.boundary_dim * 0.5;
+    const sph::Vec3 hi = params_.boundary_pos + params_.boundary_dim * 0.5;
+    auto P = [&](int x, int y, int z) {
+        return Vector3(static_cast<real_t>(x ? hi.x : lo.x), static_cast<real_t>(y ? hi.y : lo.y),
+                       static_cast<real_t>(z ? hi.z : lo.z));
+    };
+    Ref<StandardMaterial3D> mat;
+    mat.instantiate();
+    mat->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+    mat->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
+    im->surface_begin(Mesh::PRIMITIVE_LINES, mat);
+    const int edges[12][6] = {{0, 0, 0, 1, 0, 0}, {0, 0, 1, 1, 0, 1}, {0, 0, 0, 0, 0, 1}, {1, 0, 0, 1, 0, 1},
+                              {0, 0, 0, 0, 1, 0}, {1, 0, 0, 1, 1, 0}, {0, 0, 1, 0, 1, 1}, {1, 0, 1, 1, 1, 1},
+                              {0, 1, 0, 1, 1, 0}, {0, 1, 1, 1, 1, 1}, {0, 1, 0, 0, 1, 1}, {1, 1, 0, 1, 1, 1}};
+    for (int e = 0; e < 12; ++e) {
+        const bool top = edges[e][1] == 1 && edges[e][4] == 1;
+        im->surface_set_color(top ? Color(1, 1, 1, 0.25f) : Color(1, 1, 1));
+        im->surface_add_vertex(P(edges[e][0], edges[e][1], edges[e][2]));
+        im->surface_add_vertex(P(edges[e][3], edges[e][4], edges[e][5]));
+    }
+    im->surface_end();
+    walls_node_->set_mesh(im);
+    walls_node_->set_visible(show_walls_);
+}
+
+// ---------------------------------------------------------------------------
+// Frame loop
+
+void FluidSim::_physics_process(double delta) {
+    if (!driver_) return;
+    last_substeps_ = driver_->tick(delta);
+    if (last_substeps_ > 0) stats_ = solver_->compute_stats();
+
+    const int sel = solver_->interaction().selectedParticleIDX;
+    if (sel != last_selected_) {
+        last_selected_ = sel;
+        emit_signal("selection_changed", sel);
+    }
+    if (debug_ && stats_.non_finite > 0) {
+        UtilityFunctions::push_warning("FluidSim: ", stats_.non_finite, " non-finite particles");
+    }
+}
+
+void FluidSim::_process(double) {
+    if (!solver_) return;
+    update_particle_buffer();
+    update_interaction_marker();
+}
+
+Color FluidSim::color_for(int i) const {
+    switch (color_mode_) {
+        case COLOR_SPEED:
+            return ramp(solver_->velocities[i].length() / std::max(params_.velocity_limit * 0.5, 1e-9));
+        case COLOR_PRESSURE: {
+            // Full scale = hydrostatic pressure at the bottom of a full box.
+            const double p_ref = params_.target_density * params_.gravConstant * params_.boundary_dim.y;
+            return ramp(solver_->pressures[i] / std::max(p_ref, 1e-9));
+        }
+        case COLOR_DENSITY:
+            // +-5% around rest density.
+            return ramp(0.5 + (solver_->densities[i] / params_.target_density - 1.0) * 10.0);
+        case COLOR_NONE:
+        default:
+            return kWater;
+    }
+}
+
+void FluidSim::update_particle_buffer() {
+    const int n = solver_->num_of_particles();
+    if (multimesh_.is_null() || multimesh_->get_instance_count() != n) return;
+    const bool interp = enable_interpolation_ && !is_paused() &&
+                        solver_->prev_positions.size() == solver_->positions.size();
+    const double t = interp ? Engine::get_singleton()->get_physics_interpolation_fraction() : 1.0;
+
+    const int sel = solver_->interaction().selectedParticleIDX;
+    float* w = buffer_.ptrw();
+    for (int i = 0; i < n; ++i) {
+        const sph::Vec3& a = solver_->prev_positions[i];
+        const sph::Vec3& b = solver_->positions[i];
+        const sph::Vec3 p = interp ? a + (b - a) * t : b;
+        const Color c = color_for(i);
+        float* o = w + static_cast<size_t>(i) * 16;
+        // Transform3D rows: basis row + origin component (identity basis).
+        o[0] = 1; o[1] = 0; o[2] = 0; o[3] = static_cast<float>(p.x);
+        o[4] = 0; o[5] = 1; o[6] = 0; o[7] = static_cast<float>(p.y);
+        o[8] = 0; o[9] = 0; o[10] = 1; o[11] = static_cast<float>(p.z);
+        o[12] = c.r; o[13] = c.g; o[14] = c.b; o[15] = c.a;
+    }
+    // Selection highlight: the selected particle and its current neighbors.
+    if (valid_index(sel)) {
+        const auto& nl = solver_->neighbors;
+        if (nl.neighbor_offsets.size() == static_cast<size_t>(n) + 1) {
+            for (int k = nl.neighbor_offsets[sel]; k < nl.neighbor_offsets[sel + 1]; ++k) {
+                float* o = w + static_cast<size_t>(nl.neighbor_indices[k]) * 16;
+                o[12] = kNeighbor.r; o[13] = kNeighbor.g; o[14] = kNeighbor.b;
+            }
+        }
+        float* o = w + static_cast<size_t>(sel) * 16;
+        o[12] = kSelected.r; o[13] = kSelected.g; o[14] = kSelected.b;
+    }
+    multimesh_->set_buffer(buffer_);
+}
+
+void FluidSim::update_interaction_marker() {
+    if (!marker_node_) return;
+    const auto& it = solver_->interaction();
+    marker_node_->set_visible(it.active);
+    if (it.active) marker_node_->set_position(to_godot(it.target));
+}
+
+// ---------------------------------------------------------------------------
+// Properties
+
+void FluidSim::set_config_file(const String& path) { config_file_ = path; }
+
+void FluidSim::set_particle_visual_scale(double s) {
+    particle_visual_scale_ = s;
+    if (solver_ && is_inside_tree()) build_visuals();
+}
+
+void FluidSim::set_show_walls(bool on) {
+    show_walls_ = on;
+    if (walls_node_) walls_node_->set_visible(on);
+}
+
+// ---------------------------------------------------------------------------
+// Control
+
+void FluidSim::queue_interaction(const Dictionary& d) {
+    if (!solver_) return;
+    const int type = static_cast<int>(d.get("type", -1));
+    if (type < SELECT_AT_RAY || type > ATTRACT_REPULSE_STOP) {
+        UtilityFunctions::push_error("FluidSim.queue_interaction: bad type ", type);
+        return;
+    }
+    sph::Interaction it;
+    it.type = static_cast<sph::InteractionType>(type);
+    it.ray_origin = to_sph(d.get("ray_origin", Vector3()));
+    it.ray_dir = to_sph(d.get("ray_dir", Vector3()));
+    it.attract = static_cast<bool>(d.get("attract", true));
+    solver_->queue_interaction(it);
+}
+
+void FluidSim::pause() { if (driver_) driver_->pause(); }
+void FluidSim::resume() { if (driver_) driver_->resume(); }
+void FluidSim::toggle_pause() { if (driver_) driver_->toggle_pause(); }
+void FluidSim::step(int count) { if (driver_) driver_->step(count); }
+bool FluidSim::is_paused() const {
+    return driver_ && driver_->play_state == sph::RealtimeDriver::PlayState::PAUSED;
+}
+
+void FluidSim::reset() {
+    const bool was_paused = is_paused();
+    // Keep runtime overrides from set_param(): rebuild from params_ directly.
+    const sph::SimParams keep = params_;
+    solver_ = std::make_unique<sph::Solver>(keep);
+    solver_->generate_water();
+    driver_ = std::make_unique<sph::RealtimeDriver>(*solver_);
+    if (was_paused) driver_->pause();
+    Engine::get_singleton()->set_physics_ticks_per_second(keep.physics_hz);
+    stats_ = solver_->compute_stats();
+    if (last_selected_ != -1) {
+        last_selected_ = -1;
+        emit_signal("selection_changed", -1);
+    }
+    if (is_inside_tree()) build_visuals();
+}
+
+bool FluidSim::set_param(const String& key, const String& value) {
+    std::string err;
+    if (!sph::set_param(params_, to_std(key), to_std(value), &err)) {
+        UtilityFunctions::push_error("FluidSim.set_param: ", String(err.c_str()));
+        return false;
+    }
+    return true;
+}
+
+String FluidSim::get_params_text() const { return String(sph::dump_params(params_).c_str()); }
+
+void FluidSim::cycle_color_mode() { color_mode_ = static_cast<ColorMode>((color_mode_ + 1) % 4); }
+
+// ---------------------------------------------------------------------------
+// Data access
+
+bool FluidSim::valid_index(int i) const { return solver_ && i >= 0 && i < solver_->num_of_particles(); }
+int FluidSim::get_particle_count() const { return solver_ ? solver_->num_of_particles() : 0; }
+Vector3 FluidSim::get_particle_position(int i) const {
+    return valid_index(i) ? to_godot(solver_->positions[i]) : Vector3();
+}
+Vector3 FluidSim::get_particle_velocity(int i) const {
+    return valid_index(i) ? to_godot(solver_->velocities[i]) : Vector3();
+}
+double FluidSim::get_particle_density(int i) const { return valid_index(i) ? solver_->densities[i] : 0.0; }
+double FluidSim::get_particle_pressure(int i) const { return valid_index(i) ? solver_->pressures[i] : 0.0; }
+int FluidSim::get_particle_neighbor_count(int i) const {
+    if (!valid_index(i) || solver_->neighbors.neighbor_offsets.size() != static_cast<size_t>(get_particle_count()) + 1)
+        return 0;
+    return solver_->neighbors.count(i);
+}
+int FluidSim::get_selected_particle() const { return solver_ ? solver_->interaction().selectedParticleIDX : -1; }
+
+PackedVector3Array FluidSim::get_positions() const {
+    PackedVector3Array out;
+    if (!solver_) return out;
+    out.resize(solver_->num_of_particles());
+    for (int i = 0; i < solver_->num_of_particles(); ++i) out.set(i, to_godot(solver_->positions[i]));
+    return out;
+}
+
+Dictionary FluidSim::get_stats() const {
+    Dictionary d;
+    if (!solver_) return d;
+    d["particles"] = stats_.num_particles;
+    d["wall_particles"] = static_cast<int64_t>(solver_->boundary_positions.size());
+    d["sim_time"] = solver_->time;
+    d["substeps"] = last_substeps_;
+    d["step_ms"] = driver_ ? driver_->avg_step_time_sec * 1000.0 : 0.0;
+    d["avg_density"] = stats_.avg_density;
+    d["avg_pressure"] = stats_.avg_pressure;
+    d["max_pressure"] = stats_.max_pressure;
+    d["max_speed"] = stats_.max_speed;
+    d["avg_neighbors"] = stats_.avg_neighbors;
+    d["above_domain"] = stats_.above_domain;
+    d["non_finite"] = stats_.non_finite;
+    d["paused"] = is_paused();
+    d["color_mode"] = static_cast<int>(color_mode_);
+    return d;
+}
+
+double FluidSim::get_smoothing_radius() const { return solver_ ? solver_->smoothing_radius() : 0.0; }
+double FluidSim::get_target_density() const { return params_.target_density; }
+double FluidSim::get_density_ewma() const { return solver_ ? solver_->density_EWMA : 0.0; }
+
+// ---------------------------------------------------------------------------
+// Bindings
+
+void FluidSim::_bind_methods() {
+    ClassDB::bind_method(D_METHOD("set_config_file", "path"), &FluidSim::set_config_file);
+    ClassDB::bind_method(D_METHOD("get_config_file"), &FluidSim::get_config_file);
+    ClassDB::bind_method(D_METHOD("set_color_mode", "mode"), &FluidSim::set_color_mode);
+    ClassDB::bind_method(D_METHOD("get_color_mode"), &FluidSim::get_color_mode);
+    ClassDB::bind_method(D_METHOD("set_particle_visual_scale", "scale"), &FluidSim::set_particle_visual_scale);
+    ClassDB::bind_method(D_METHOD("get_particle_visual_scale"), &FluidSim::get_particle_visual_scale);
+    ClassDB::bind_method(D_METHOD("set_enable_interpolation", "enabled"), &FluidSim::set_enable_interpolation);
+    ClassDB::bind_method(D_METHOD("get_enable_interpolation"), &FluidSim::get_enable_interpolation);
+    ClassDB::bind_method(D_METHOD("set_show_walls", "enabled"), &FluidSim::set_show_walls);
+    ClassDB::bind_method(D_METHOD("get_show_walls"), &FluidSim::get_show_walls);
+    ClassDB::bind_method(D_METHOD("set_debug", "enabled"), &FluidSim::set_debug);
+    ClassDB::bind_method(D_METHOD("get_debug"), &FluidSim::get_debug);
+
+    ADD_PROPERTY(PropertyInfo(Variant::STRING, "config_file"), "set_config_file", "get_config_file");
+    ADD_PROPERTY(PropertyInfo(Variant::INT, "color_mode", PROPERTY_HINT_ENUM, "None,Speed,Pressure,Density"),
+                 "set_color_mode", "get_color_mode");
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "particle_visual_scale", PROPERTY_HINT_RANGE, "0.1,2.0,0.05"),
+                 "set_particle_visual_scale", "get_particle_visual_scale");
+    ADD_PROPERTY(PropertyInfo(Variant::BOOL, "enable_interpolation"), "set_enable_interpolation",
+                 "get_enable_interpolation");
+    ADD_PROPERTY(PropertyInfo(Variant::BOOL, "show_walls"), "set_show_walls", "get_show_walls");
+    ADD_PROPERTY(PropertyInfo(Variant::BOOL, "debug"), "set_debug", "get_debug");
+
+    ClassDB::bind_method(D_METHOD("queue_interaction", "interaction"), &FluidSim::queue_interaction);
+    ClassDB::bind_method(D_METHOD("pause"), &FluidSim::pause);
+    ClassDB::bind_method(D_METHOD("resume"), &FluidSim::resume);
+    ClassDB::bind_method(D_METHOD("toggle_pause"), &FluidSim::toggle_pause);
+    ClassDB::bind_method(D_METHOD("step", "count"), &FluidSim::step, DEFVAL(1));
+    ClassDB::bind_method(D_METHOD("is_paused"), &FluidSim::is_paused);
+    ClassDB::bind_method(D_METHOD("reset"), &FluidSim::reset);
+    ClassDB::bind_method(D_METHOD("set_param", "key", "value"), &FluidSim::set_param);
+    ClassDB::bind_method(D_METHOD("get_params_text"), &FluidSim::get_params_text);
+    ClassDB::bind_method(D_METHOD("cycle_color_mode"), &FluidSim::cycle_color_mode);
+
+    ClassDB::bind_method(D_METHOD("get_particle_count"), &FluidSim::get_particle_count);
+    ClassDB::bind_method(D_METHOD("get_particle_position", "index"), &FluidSim::get_particle_position);
+    ClassDB::bind_method(D_METHOD("get_particle_velocity", "index"), &FluidSim::get_particle_velocity);
+    ClassDB::bind_method(D_METHOD("get_particle_density", "index"), &FluidSim::get_particle_density);
+    ClassDB::bind_method(D_METHOD("get_particle_pressure", "index"), &FluidSim::get_particle_pressure);
+    ClassDB::bind_method(D_METHOD("get_particle_neighbor_count", "index"), &FluidSim::get_particle_neighbor_count);
+    ClassDB::bind_method(D_METHOD("get_selected_particle"), &FluidSim::get_selected_particle);
+    ClassDB::bind_method(D_METHOD("get_positions"), &FluidSim::get_positions);
+    ClassDB::bind_method(D_METHOD("get_stats"), &FluidSim::get_stats);
+    ClassDB::bind_method(D_METHOD("get_smoothing_radius"), &FluidSim::get_smoothing_radius);
+    ClassDB::bind_method(D_METHOD("get_target_density"), &FluidSim::get_target_density);
+    ClassDB::bind_method(D_METHOD("get_density_ewma"), &FluidSim::get_density_ewma);
+
+    ADD_SIGNAL(MethodInfo("selection_changed", PropertyInfo(Variant::INT, "particle_idx")));
+
+    BIND_ENUM_CONSTANT(SELECT_AT_RAY);
+    BIND_ENUM_CONSTANT(CLEAR_SELECTION);
+    BIND_ENUM_CONSTANT(ATTRACT_REPULSE_START);
+    BIND_ENUM_CONSTANT(ATTRACT_REPULSE_UPDATE);
+    BIND_ENUM_CONSTANT(ATTRACT_REPULSE_STOP);
+    BIND_ENUM_CONSTANT(COLOR_NONE);
+    BIND_ENUM_CONSTANT(COLOR_SPEED);
+    BIND_ENUM_CONSTANT(COLOR_PRESSURE);
+    BIND_ENUM_CONSTANT(COLOR_DENSITY);
+}
+
+}  // namespace godot

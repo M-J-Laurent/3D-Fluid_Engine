@@ -1,0 +1,59 @@
+[gd_scene load_steps=8 format=3]
+
+[ext_resource type="Script" path="res://scripts/fluid/fluid_viewer.gd" id="1_viewer"]
+[ext_resource type="Script" path="res://scripts/fluid/hud.gd" id="2_hud"]
+
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_sky"]
+sky_horizon_color = Color(0.64625, 0.65575, 0.67075, 1)
+ground_horizon_color = Color(0.64625, 0.65575, 0.67075, 1)
+
+[sub_resource type="Sky" id="Sky_main"]
+sky_material = SubResource("ProceduralSkyMaterial_sky")
+
+[sub_resource type="Environment" id="Environment_main"]
+background_mode = 2
+sky = SubResource("Sky_main")
+tonemap_mode = 2
+
+[sub_resource type="SphereShape3D" id="SphereShape3D_viewer"]
+radius = 0.15
+
+[sub_resource type="LabelSettings" id="LabelSettings_hud"]
+font_size = 18
+outline_size = 4
+outline_color = Color(0, 0, 0, 1)
+
+[node name="FluidScene" type="Node3D"]
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_main")
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.866025, -0.433013, 0.25, 0, 0.5, 0.866025, -0.5, -0.75, 0.433013, 0, 5, 0)
+shadow_enabled = true
+
+[node name="FluidSim" type="FluidSim" parent="."]
+unique_name_in_owner = true
+config_file = "../configs/default.cfg"
+
+[node name="Viewer" type="CharacterBody3D" parent="."]
+unique_name_in_owner = true
+transform = Transform3D(1, 0, 0, 0, 0.965926, -0.258819, 0, 0.258819, 0.965926, 0, 1.6, 5.5)
+motion_mode = 1
+script = ExtResource("1_viewer")
+
+[node name="Camera3D" type="Camera3D" parent="Viewer"]
+current = true
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Viewer"]
+shape = SubResource("SphereShape3D_viewer")
+
+[node name="HUD" type="CanvasLayer" parent="."]
+
+[node name="Stats" type="Label" parent="HUD"]
+offset_left = 12.0
+offset_top = 8.0
+offset_right = 900.0
+offset_bottom = 400.0
+label_settings = SubResource("LabelSettings_hud")
+script = ExtResource("2_hud")

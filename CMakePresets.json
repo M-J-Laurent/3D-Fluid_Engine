@@ -26,7 +26,7 @@
       "description": "Configure on the compute node so -march=native matches the hardware.",
       "generator": "Unix Makefiles",
       "binaryDir": "${sourceDir}/build/${presetName}",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "SPH_NATIVE": "ON" }
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "SPH_NATIVE": "ON", "SPH_BUILD_GODOT": "OFF" }
     }
   ],
   "buildPresets": [

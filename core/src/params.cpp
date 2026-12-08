@@ -144,6 +144,13 @@ const std::map<std::string, Setter>& setters() {
              if (t == "ADAMI") { p.wall_pressure = WallPressureMode::ADAMI; return true; }
              return false;
          }},
+        {"adaptive_search",
+         [](SimParams& p, const std::string& v) {
+             const std::string t = trim(v);
+             if (t == "LEVELED") { p.adaptive_search = AdaptiveSearch::LEVELED; return true; }
+             if (t == "BASE_GRID") { p.adaptive_search = AdaptiveSearch::BASE_GRID; return true; }
+             return false;
+         }},
         {"integrator",
          [](SimParams& p, const std::string& v) {
              const std::string t = trim(v);
@@ -385,7 +392,8 @@ std::string dump_params(const SimParams& p) {
       << "debug = " << (p.debug ? "true" : "false") << "\n";
     o << "max_refine_level = " << p.max_refine_level << "\n"
       << "refine_activity = " << fmt_real(p.refine_activity) << "\n"
-      << "coarsen_activity = " << fmt_real(p.coarsen_activity) << "\n";
+      << "coarsen_activity = " << fmt_real(p.coarsen_activity) << "\n"
+      << "adaptive_search = " << (p.adaptive_search == AdaptiveSearch::LEVELED ? "LEVELED" : "BASE_GRID") << "\n";
     for (const auto& r : p.refine_regions)
         o << "refine = " << fmt_real(r.lo.x) << " " << fmt_real(r.lo.y) << " " << fmt_real(r.lo.z) << " "
           << fmt_real(r.hi.x) << " " << fmt_real(r.hi.y) << " " << fmt_real(r.hi.z) << " level=" << r.level << "\n";

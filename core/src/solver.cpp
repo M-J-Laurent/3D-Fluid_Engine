@@ -149,8 +149,16 @@ void Solver::rebuild_id_index() {
 void Solver::sort_particles() {
     // Hash, then physically reorder every per-particle array into the packed
     // list order so neighbours are adjacent in memory (Green 2010, Ihmsen 2011).
-    fluid_hash_.build(positions, spec_.smoothing_radius);
-    const std::vector<int32_t> order = fluid_hash_.sorted_indices();
+    // With the level-keyed hash the memory order follows ITS packed list, so a
+    // fine cell's particles are contiguous for the queries that scan them.
+    std::vector<int32_t> order;
+    if (use_level_hash()) {
+        level_hash_.build_levels(positions, levels, smoothing_lengths);
+        order = level_hash_.sorted_indices();
+    } else {
+        fluid_hash_.build(positions, spec_.smoothing_radius);
+        order = fluid_hash_.sorted_indices();
+    }
     std::vector<Vec3> sv;
     std::vector<real> sr;
     std::vector<uint32_t> su;
@@ -165,7 +173,12 @@ void Solver::sort_particles() {
     permute(pressures, order, sr);
     permute(masses, order, sr);
     permute(particle_ids, order, su);
-    fluid_hash_.adopt_sorted_order();
+    if (use_level_hash()) {
+        level_hash_.adopt_sorted_order();
+        fluid_hash_.build(positions, spec_.smoothing_radius);  // base grid for probes/merges, new indices
+    } else {
+        fluid_hash_.adopt_sorted_order();
+    }
     rebuild_id_index();
     // Indices changed: re-point the selection by its stable id. (Neighbour
     // lists are rebuilt by the next evaluate().)
@@ -456,8 +469,14 @@ void Solver::rebuild_neighbors() {
     const real h0 = spec_.smoothing_radius;
     const bool adaptive = params_.max_refine_level > 0;
     fluid_hash_.build(positions, h0);
-    if (adaptive) build_neighbor_lists_variable(fluid_hash_, positions, smoothing_lengths, h0, neighbors);
-    else build_neighbor_lists(fluid_hash_, positions, h0, neighbors);
+    if (use_level_hash()) {
+        level_hash_.build_levels(positions, levels, smoothing_lengths);
+        build_neighbor_lists_leveled(level_hash_, positions, smoothing_lengths, neighbors);
+    } else if (adaptive) {
+        build_neighbor_lists_variable(fluid_hash_, positions, smoothing_lengths, h0, neighbors);
+    } else {
+        build_neighbor_lists(fluid_hash_, positions, h0, neighbors);
+    }
     if (boundary_positions.empty()) {
         boundary_neighbors.neighbor_indices.clear();
         boundary_neighbors.neighbor_offsets.assign(positions.size() + 1, 0);
@@ -524,7 +543,10 @@ void Solver::compute_wall_pressures() {
     // Adami et al. (2012): Shepard-extrapolate the fluid pressure onto each wall
     // particle, plus the hydrostatic part the fluid would have at the wall:
     //   p_w = ( sum_f p_f W_wf + g . sum_f rho_f (x_w - x_f) W_wf ) / sum_f W_wf
-    if (params_.max_refine_level > 0)
+    if (use_level_hash())
+        build_cross_neighbor_lists_leveled(level_hash_, positions, smoothing_lengths, boundary_positions, boundary_h_,
+                                           wall_fluid_neighbors);
+    else if (params_.max_refine_level > 0)
         build_cross_neighbor_lists_variable(fluid_hash_, positions, smoothing_lengths, spec_.smoothing_radius,
                                             boundary_positions, boundary_h_, wall_fluid_neighbors);
     else

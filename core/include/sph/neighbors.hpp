@@ -40,4 +40,13 @@ void build_cross_neighbor_lists_variable(const SpatialHash& hash, const std::vec
                                          const std::vector<Vec3>& queries, const std::vector<real>& h_queries,
                                          NeighborList& out);
 
+// Same results as the *_variable versions, but through a level-keyed hash
+// (SpatialHash::build_levels): candidates stay proportional to real
+// neighbours at every refinement level.
+void build_neighbor_lists_leveled(const SpatialHash& level_hash, const std::vector<Vec3>& positions,
+                                  const std::vector<real>& h, NeighborList& out);
+void build_cross_neighbor_lists_leveled(const SpatialHash& level_hash, const std::vector<Vec3>& grid_positions,
+                                        const std::vector<real>& h_grid, const std::vector<Vec3>& queries,
+                                        const std::vector<real>& h_queries, NeighborList& out);
+
 }  // namespace sph

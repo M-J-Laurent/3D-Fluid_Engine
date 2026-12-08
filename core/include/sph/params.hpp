@@ -30,6 +30,14 @@ enum class DensityMode { SUMMATION, CONTINUITY };
 //   ADAMI:  extrapolated from nearby fluid incl. the hydrostatic term (Adami et al. 2012).
 enum class WallPressureMode { MIRROR, ADAMI };
 
+// Neighbour search with adaptive resolution (results are identical; speed differs).
+//   BASE_GRID: one grid sized by the base h, queried with radius (h_i+h0)/2
+//              (default: measured as fast or faster, 2026-12-07).
+//   LEVELED:   level-keyed hash, each level gridded by its own h. Scans fewer
+//              candidates but does one cell walk per level; measured 3% slower
+//              at level 1 and 11% at level 2. Kept for deeper levels / GPU.
+enum class AdaptiveSearch { LEVELED, BASE_GRID };
+
 // Time integrator. Order = how fast the time-step error shrinks with dt.
 //   SYMPLECTIC_EULER: 1st order, 1 force evaluation per step.
 //   VERLET:           2nd order kick-drift-kick, 2 evaluations per step.
@@ -187,6 +195,7 @@ struct SimParams {
     int max_refine_level = 0;
     real refine_activity = 0;
     real coarsen_activity = 0;
+    AdaptiveSearch adaptive_search = AdaptiveSearch::BASE_GRID;
 
     // --- Sensor probes (config: one "probe = ..." line each, repeatable) ---
     std::vector<ProbeSpec> probes;

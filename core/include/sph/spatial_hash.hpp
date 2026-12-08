@@ -111,7 +111,64 @@ public:
                     });
     }
 
+    // ---- Level-keyed mode (adaptive resolution) ----
+    // Each refinement level gets its own cell size (the largest h present at
+    // that level) and the hash key becomes (level, cell). A particle then
+    // queries each level's grid with that pair's radius, so the candidates
+    // scanned stay proportional to real neighbours at every level. (A single
+    // grid sized by the base h makes a level-k particle scan ~8^k times too
+    // many.)
+    static constexpr int kLevels = 4;
+    void build_levels(const std::vector<Vec3>& positions, const std::vector<uint8_t>& levels,
+                      const std::vector<real>& h);
+    bool leveled() const { return leveled_; }
+    real level_max_h(int lv) const { return level_max_h_[lv]; }
+    bool level_present(int lv) const { return level_max_h_[lv] > 0; }
+
+    // f(j) for every particle j with |x_j - p| < (h_p + h_j) / 2, across all levels.
+    template <typename F>
+    void for_each_near_variable(const Vec3& p, real h_p, const std::vector<Vec3>& positions,
+                                const std::vector<real>& h, F&& f) const {
+        for (int lv = 0; lv < kLevels; ++lv) {
+            if (!level_present(lv)) continue;
+            const real radius = 0.5 * (h_p + level_max_h_[lv]);
+            const real inv = 1 / level_cell_[lv];
+            auto cell = [&](real v) { return to_cell_with(v, inv); };
+            const Int3 lo{cell(p.x - radius), cell(p.y - radius), cell(p.z - radius)};
+            const Int3 hi{cell(p.x + radius), cell(p.y + radius), cell(p.z + radius)};
+            for (int32_t x = lo.x; x <= hi.x; ++x)
+                for (int32_t y = lo.y; y <= hi.y; ++y)
+                    for (int32_t z = lo.z; z <= hi.z; ++z) {
+                        const Int3 c{x, y, z};
+                        const uint32_t b = bucket_of_level(c, lv);
+                        for (int32_t k = bucket_start_[b]; k < bucket_start_[b + 1]; ++k) {
+                            const int32_t j = sorted_[k];
+                            if (particle_level_[j] != lv || particle_cell_[j] != c) continue;
+                            const real hij = 0.5 * (h_p + h[j]);
+                            if (distance_squared(p, positions[j]) < hij * hij) f(j);
+                        }
+                    }
+        }
+    }
+
 private:
+    uint32_t bucket_of_level(const Int3& c, int lv) const {
+        const uint32_t hsh = static_cast<uint32_t>(c.x) * 73856093u ^ static_cast<uint32_t>(c.y) * 19349663u ^
+                             static_cast<uint32_t>(c.z) * 83492791u ^ static_cast<uint32_t>(lv) * 2654435761u;
+        return hsh & table_mask_;
+    }
+    static int32_t to_cell_with(real v, real inv) {
+        const real c = std::floor(v * inv);
+        if (!(c == c)) return 0;
+        if (c < -2147483647.0) return -2147483647;
+        if (c > 2147483647.0) return 2147483647;
+        return static_cast<int32_t>(c);
+    }
+    bool leveled_ = false;
+    real level_cell_[kLevels] = {1, 1, 1, 1};
+    real level_max_h_[kLevels] = {0, 0, 0, 0};
+    std::vector<uint8_t> particle_level_;
+
     int32_t to_cell(real v) const {
         const real c = std::floor(v * inv_cell_size_);
         if (!(c == c)) return 0;  // NaN: park it; the solver reports non-finite state

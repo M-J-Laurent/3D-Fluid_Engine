@@ -785,6 +785,63 @@ void test_variable_h_neighbors() {
     for (const auto& [i, j] : pairs) CHECK(pairs.count({j, i}) == 1);  // symmetric
 }
 
+void test_leveled_neighbors() {
+    // The level-keyed hash must give exactly the brute-force variable-h lists,
+    // including h that differs inside one level (relaxing children), and the
+    // cross (wall -> fluid) version too.
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<double> U(-2, 2), J(0.85, 1.0);
+    std::uniform_int_distribution<int> L(0, 3);
+    const double h0 = 0.4;
+    std::vector<Vec3> pts(1500);
+    std::vector<double> h(pts.size());
+    std::vector<uint8_t> lv(pts.size());
+    for (size_t i = 0; i < pts.size(); ++i) {
+        pts[i] = {U(rng), U(rng), U(rng)};
+        lv[i] = static_cast<uint8_t>(L(rng));
+        h[i] = h0 / (1 << lv[i]) * J(rng);
+    }
+    SpatialHash hash;
+    hash.build_levels(pts, lv, h);
+    NeighborList nl;
+    build_neighbor_lists_leveled(hash, pts, h, nl);
+    for (size_t i = 0; i < pts.size(); ++i) {
+        std::vector<int> got(nl.neighbor_indices.begin() + nl.neighbor_offsets[i],
+                             nl.neighbor_indices.begin() + nl.neighbor_offsets[i + 1]);
+        std::vector<int> want;
+        for (size_t j = 0; j < pts.size(); ++j) {
+            const double hij = 0.5 * (h[i] + h[j]);
+            if (j != i && distance_squared(pts[i], pts[j]) < hij * hij) want.push_back(static_cast<int>(j));
+        }
+        std::sort(got.begin(), got.end());
+        if (got != want) {
+            std::printf("  leveled mismatch at %zu (%zu vs %zu)\n", i, got.size(), want.size());
+            ++g_failures;
+            return;
+        }
+    }
+    std::vector<Vec3> q(300);
+    std::vector<double> hq(q.size(), h0);
+    for (auto& x : q) x = {U(rng), U(rng), U(rng)};
+    NeighborList cl;
+    build_cross_neighbor_lists_leveled(hash, pts, h, q, hq, cl);
+    for (size_t i = 0; i < q.size(); ++i) {
+        std::vector<int> got(cl.neighbor_indices.begin() + cl.neighbor_offsets[i],
+                             cl.neighbor_indices.begin() + cl.neighbor_offsets[i + 1]);
+        std::vector<int> want;
+        for (size_t j = 0; j < pts.size(); ++j) {
+            const double hij = 0.5 * (hq[i] + h[j]);
+            if (distance_squared(q[i], pts[j]) < hij * hij) want.push_back(static_cast<int>(j));
+        }
+        std::sort(got.begin(), got.end());
+        if (got != want) {
+            std::printf("  leveled cross mismatch at %zu\n", i);
+            ++g_failures;
+            return;
+        }
+    }
+}
+
 void test_split_merge_conservation() {
     // Splitting and merging must conserve mass and momentum exactly; splitting
     // also conserves the centroid and kinetic energy.
@@ -930,6 +987,7 @@ const TestCase kTests[] = {
     {"wall_backstop_idle", test_wall_backstop_idle},
     {"integrator_orders", test_integrator_orders},
     {"variable_h_neighbors", test_variable_h_neighbors},
+    {"leveled_neighbors", test_leveled_neighbors},
     {"split_merge_conservation", test_split_merge_conservation},
     {"time_error_measurement", test_time_error_measurement},
     {"planner_meets_goals", test_planner_meets_goals},

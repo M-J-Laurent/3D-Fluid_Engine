@@ -258,6 +258,13 @@ private:
 
     SpatialHash fluid_hash_;
     SpatialHash boundary_hash_;  // walls are static: built once in build_container_walls
+    // Adaptive resolution only: (level, cell)-keyed hash of the fluid, rebuilt
+    // with the neighbour lists (fluid_hash_ stays the base grid for sorting,
+    // probes and merges).
+    SpatialHash level_hash_;
+    bool use_level_hash() const {
+        return params_.max_refine_level > 0 && params_.adaptive_search == AdaptiveSearch::LEVELED;
+    }
     std::vector<int32_t> index_of_id_;
     uint32_t next_id_ = 0;
     void rebuild_id_index();

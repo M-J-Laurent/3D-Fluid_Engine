@@ -333,6 +333,10 @@ bool FluidSim::set_param(const String& key, const String& value) {
 
 String FluidSim::get_params_text() const { return String(sph::dump_params(params_).c_str()); }
 
+String FluidSim::get_accuracy_report() const {
+    return solver_ ? String(solver_->accuracy_budget().report().c_str()) : String();
+}
+
 void FluidSim::cycle_color_mode() { color_mode_ = static_cast<ColorMode>((color_mode_ + 1) % 4); }
 
 // ---------------------------------------------------------------------------
@@ -531,6 +535,8 @@ Dictionary FluidSim::get_stats() const {
     d["top_y"] = stats_.top_y;
     d["cfl_ratio"] = driver_ ? driver_->cfl_ratio : 0.0;
     d["probes"] = static_cast<int64_t>(params_.probes.size());
+    d["accuracy_dial"] = solver_->accuracy_budget().dial;
+    d["estimated_error"] = solver_->accuracy_budget().total_estimate;  // quantified sources only, provisional
     d["paused"] = is_paused();
     d["color_mode"] = static_cast<int>(color_mode_);
     return d;
@@ -576,6 +582,7 @@ void FluidSim::_bind_methods() {
     ClassDB::bind_method(D_METHOD("reset"), &FluidSim::reset);
     ClassDB::bind_method(D_METHOD("set_param", "key", "value"), &FluidSim::set_param);
     ClassDB::bind_method(D_METHOD("get_params_text"), &FluidSim::get_params_text);
+    ClassDB::bind_method(D_METHOD("get_accuracy_report"), &FluidSim::get_accuracy_report);
     ClassDB::bind_method(D_METHOD("cycle_color_mode"), &FluidSim::cycle_color_mode);
 
     ClassDB::bind_method(D_METHOD("get_particle_count"), &FluidSim::get_particle_count);

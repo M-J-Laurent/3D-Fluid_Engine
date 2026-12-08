@@ -16,6 +16,28 @@ namespace sph {
 
 enum class SubstepMode { PERFORMANCE, QUALITY };
 
+// Which accuracy knobs are derived from the dial (`auto`, the default) rather
+// than set by hand. In a config: "speed_of_sound = auto" or a number (manual).
+struct AutoKnobs {
+    bool speed_of_sound = true;
+    bool cfl_safety = true;
+    bool artificial_viscosity = true;
+};
+
+// Calibration constants of the error models (see accuracy.hpp). The default
+// spatial model is PROVISIONAL: fitted to one benchmark (hydrostatic column,
+// 2026-12-07, ~13% at spacing/depth = 0.051). Replace with sph_study results.
+struct ErrorModelParams {
+    real spatial_coeff = 2.5;   // e_spatial = C * (spacing / L)^p
+    real spatial_order = 1.0;
+    real time_coeff = 0.5;      // e_time = C * (U dt / spacing)^p; BOUND: dt study was below noise
+    real time_order = 1.0;      // symplectic Euler is first order
+    // Only a calibrated model may tighten the time step below its stability
+    // value. An unproven bound would cost compute for an error never observed.
+    // Set true once sph_study has measured C and p.
+    bool time_calibrated = false;
+};
+
 struct SimParams {
     // --- Particle resolution (Fluid3D "inaccuracy" derivation, see FluidSpec) ---
     // The accuracy dial (continuous; see FluidSpec). 27 = 31 cm particles,
@@ -41,7 +63,7 @@ struct SimParams {
     // B = rho0 c^2 / gamma. Real water has c ~ 1480 m/s. A lower c keeps the
     // time step large; density error is roughly (v_max/c)^2, so c >= 10*v_max
     // keeps it under ~1%. Raise c for accuracy runs (HPC), lower it for realtime.
-    real speed_of_sound = 60;          // c [m/s]
+    real speed_of_sound = 60;          // c [m/s]; `auto` by default (balanced from the dial)
     real tait_gamma = 7;
     // Monaghan artificial viscosity alpha (dimensionless). A numerical
     // stabilizer for weakly-compressible SPH, separate from the physical mu
@@ -63,6 +85,16 @@ struct SimParams {
     // --- Interaction (attract / repulse field) ---
     real interact_force = 80;          // Fluid3D interactData[4], acceleration [m/s^2]
     real interact_radius_mult = 1.5;   // Fluid3D interactData[5]
+
+    // --- Accuracy balancing (see accuracy.hpp) ---
+    AutoKnobs auto_knobs;
+    // Each auto knob's error is kept <= balance_fraction * the spatial error.
+    real balance_fraction = 0.25;
+    // U, the fastest flow you care about [m/s]. 0 = auto: sqrt(2 g L), the
+    // speed water reaches falling its own depth. Set it for driven flows
+    // (e.g. a submarine at 3 m/s).
+    real characteristic_speed = 0;
+    ErrorModelParams error_model;
 
     // --- Sensor probes (config: one "probe = ..." line each, repeatable) ---
     std::vector<ProbeSpec> probes;

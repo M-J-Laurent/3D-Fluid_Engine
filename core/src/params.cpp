@@ -84,6 +84,21 @@ Setter int_field(T SimParams::*f) {
         return true;
     };
 }
+// An accuracy knob: "auto" = derived from the dial, a number = manual.
+Setter auto_real_field(real SimParams::*f, bool AutoKnobs::*flag) {
+    return [f, flag](SimParams& p, const std::string& v) {
+        if (trim(v) == "auto") {
+            p.auto_knobs.*flag = true;
+            return true;
+        }
+        if (!parse_real(v, p.*f)) return false;
+        p.auto_knobs.*flag = false;
+        return true;
+    };
+}
+Setter model_field(real ErrorModelParams::*f) {
+    return [f](SimParams& p, const std::string& v) { return parse_real(v, p.error_model.*f); };
+}
 Setter vec_field(Vec3 SimParams::*f) {
     return [f](SimParams& p, const std::string& v) { return parse_vec3(v, p.*f); };
 }
@@ -101,9 +116,18 @@ const std::map<std::string, Setter>& setters() {
         {"fluid_pos", vec_field(&SimParams::fluid_pos)},
         {"target_density", real_field(&SimParams::target_density)},
         {"dynamic_viscosity", real_field(&SimParams::dynamic_viscosity)},
-        {"speed_of_sound", real_field(&SimParams::speed_of_sound)},
+        {"speed_of_sound", auto_real_field(&SimParams::speed_of_sound, &AutoKnobs::speed_of_sound)},
         {"tait_gamma", real_field(&SimParams::tait_gamma)},
-        {"artificial_viscosity", real_field(&SimParams::artificial_viscosity)},
+        {"artificial_viscosity",
+         auto_real_field(&SimParams::artificial_viscosity, &AutoKnobs::artificial_viscosity)},
+        {"balance_fraction", real_field(&SimParams::balance_fraction)},
+        {"characteristic_speed", real_field(&SimParams::characteristic_speed)},
+        {"error_spatial_coeff", model_field(&ErrorModelParams::spatial_coeff)},
+        {"error_spatial_order", model_field(&ErrorModelParams::spatial_order)},
+        {"error_time_coeff", model_field(&ErrorModelParams::time_coeff)},
+        {"error_time_order", model_field(&ErrorModelParams::time_order)},
+        {"error_time_calibrated",
+         [](SimParams& p, const std::string& v) { return parse_bool(v, p.error_model.time_calibrated); }},
         {"dampMultiplier", real_field(&SimParams::dampMultiplier)},
         {"xsph_epsilon", real_field(&SimParams::xsph_epsilon)},
         {"gravConstant", real_field(&SimParams::gravConstant)},
@@ -116,7 +140,7 @@ const std::map<std::string, Setter>& setters() {
              return false;
          }},
         {"velocity_limit", real_field(&SimParams::velocity_limit)},
-        {"cfl_safety", real_field(&SimParams::cfl_safety)},
+        {"cfl_safety", auto_real_field(&SimParams::cfl_safety, &AutoKnobs::cfl_safety)},
         {"max_substeps", int_field(&SimParams::max_substeps)},
         {"min_fps", real_field(&SimParams::min_fps)},
         {"quality_budget_fraction", real_field(&SimParams::quality_budget_fraction)},
@@ -192,6 +216,7 @@ bool load_params_file(SimParams& p, const std::string& path, std::string* err) {
 std::string dump_params(const SimParams& p) {
     std::ostringstream o;
     auto vec = [](const Vec3& v) { return fmt_real(v.x) + ", " + fmt_real(v.y) + ", " + fmt_real(v.z); };
+    auto knob = [](bool is_auto, real v) { return is_auto ? std::string("auto") : fmt_real(v); };
     o << "order_of_inacuracy = " << fmt_real(p.order_of_inacuracy) << "\n"
       << "smoothing_rad_mult = " << fmt_real(p.smoothing_rad_mult) << "\n"
       << "boundary_dim = " << vec(p.boundary_dim) << "\n"
@@ -200,16 +225,23 @@ std::string dump_params(const SimParams& p) {
       << "fluid_pos = " << vec(p.fluid_pos) << "\n"
       << "target_density = " << fmt_real(p.target_density) << "\n"
       << "dynamic_viscosity = " << fmt_real(p.dynamic_viscosity) << "\n"
-      << "speed_of_sound = " << fmt_real(p.speed_of_sound) << "\n"
+      << "speed_of_sound = " << knob(p.auto_knobs.speed_of_sound, p.speed_of_sound) << "\n"
       << "tait_gamma = " << fmt_real(p.tait_gamma) << "\n"
-      << "artificial_viscosity = " << fmt_real(p.artificial_viscosity) << "\n"
+      << "artificial_viscosity = " << knob(p.auto_knobs.artificial_viscosity, p.artificial_viscosity) << "\n"
+      << "balance_fraction = " << fmt_real(p.balance_fraction) << "\n"
+      << "characteristic_speed = " << fmt_real(p.characteristic_speed) << "\n"
+      << "error_spatial_coeff = " << fmt_real(p.error_model.spatial_coeff) << "\n"
+      << "error_spatial_order = " << fmt_real(p.error_model.spatial_order) << "\n"
+      << "error_time_coeff = " << fmt_real(p.error_model.time_coeff) << "\n"
+      << "error_time_order = " << fmt_real(p.error_model.time_order) << "\n"
+      << "error_time_calibrated = " << (p.error_model.time_calibrated ? "true" : "false") << "\n"
       << "dampMultiplier = " << fmt_real(p.dampMultiplier) << "\n"
       << "xsph_epsilon = " << fmt_real(p.xsph_epsilon) << "\n"
       << "gravConstant = " << fmt_real(p.gravConstant) << "\n"
       << "physics_hz = " << p.physics_hz << "\n"
       << "substep_mode = " << (p.substep_mode == SubstepMode::PERFORMANCE ? "PERFORMANCE" : "QUALITY") << "\n"
       << "velocity_limit = " << fmt_real(p.velocity_limit) << "\n"
-      << "cfl_safety = " << fmt_real(p.cfl_safety) << "\n"
+      << "cfl_safety = " << knob(p.auto_knobs.cfl_safety, p.cfl_safety) << "\n"
       << "max_substeps = " << p.max_substeps << "\n"
       << "min_fps = " << fmt_real(p.min_fps) << "\n"
       << "quality_budget_fraction = " << fmt_real(p.quality_budget_fraction) << "\n"

@@ -38,6 +38,7 @@ void usage() {
         "  --log-every K      print a stats line every K frames (default physics_hz)\n"
         "  --threads N        OpenMP threads (default: all)\n"
         "  --dump-params      print the effective parameters and exit\n"
+        "  --accuracy         print the accuracy dial's error budget (auto knobs resolved) and exit\n"
         "  --quiet            only print the summary\n");
 }
 
@@ -49,7 +50,7 @@ int main(int argc, char** argv) {
     long long every = 1;
     long long log_every = -1;
     std::string out_dir;
-    bool quiet = false, dump = false;
+    bool quiet = false, dump = false, accuracy_only = false;
     std::string err;
 
     for (int a = 1; a < argc; ++a) {
@@ -83,6 +84,7 @@ int main(int argc, char** argv) {
             (void)t;
 #endif
         } else if (arg == "--dump-params") dump = true;
+        else if (arg == "--accuracy") accuracy_only = true;
         else if (arg == "--quiet") quiet = true;
         else { std::fprintf(stderr, "unknown option '%s'\n", arg.c_str()); usage(); return 1; }
     }
@@ -105,15 +107,17 @@ int main(int argc, char** argv) {
                 solver.num_of_particles(), solver.num_of_particles() * spec.inacurate_CubicMeter_per_molecule,
                 spec.particle_spacing, spec.smoothing_radius, solver.particle_mass(),
                 params.target_density * spec.inacurate_CubicMeter_per_molecule, solver.boundary_positions.size(),
-                params.speed_of_sound,
+                solver.params().speed_of_sound,
                 solver.tait_B(), frame_dt, driver.compute_substeps(frame_dt), threads);
     if (frame_dt / driver.compute_substeps(frame_dt) > driver.stability_dt() * (1 + 1e-9)) {
         std::fprintf(stderr,
                      "WARNING: max_substeps=%d caps the step at %.3g s but the CFL limit is %.3g s. The run will be\n"
                      "         unstable/inaccurate. Use --set max_substeps=%d (or more).\n",
-                     params.max_substeps, frame_dt / driver.compute_substeps(frame_dt), driver.stability_dt(),
+                     solver.params().max_substeps, frame_dt / driver.compute_substeps(frame_dt), driver.stability_dt(),
                      static_cast<int>(std::ceil(frame_dt / driver.stability_dt())));
     }
+    std::fputs(solver.accuracy_budget().report().c_str(), stdout);
+    if (accuracy_only) return 0;
 
     std::ofstream stats_file;
     if (!out_dir.empty()) {
@@ -121,6 +125,7 @@ int main(int argc, char** argv) {
         fs::create_directories(out_dir, ec);
         if (ec) { std::fprintf(stderr, "cannot create '%s': %s\n", out_dir.c_str(), ec.message().c_str()); return 1; }
         std::ofstream(fs::path(out_dir) / "params.cfg") << sph::dump_params(params);
+        std::ofstream(fs::path(out_dir) / "accuracy.txt") << solver.accuracy_budget().report();
         stats_file.open(fs::path(out_dir) / "stats.csv");
         stats_file << sph::stats_csv_header() << "\n";
     }

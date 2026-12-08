@@ -1,6 +1,7 @@
 # The solver is compiled once, as an object library, and then used both by
 # the static library (CLI, tests, HPC) and by the Godot extension DLL.
 add_library(sph_core_obj OBJECT
+  src/accuracy.cpp
   src/fluid_spec.cpp
   src/interaction.cpp
   src/io.cpp
@@ -50,7 +51,8 @@ if(SPH_BUILD_TESTS)
   target_link_libraries(sph_tests PRIVATE sph_core)
   foreach(t
       kernel_poly6_normalized kernel_spiky_gradient kernel_viscosity_laplacian
-      fluid_spec_matches_godot accuracy_dial_continuous lattice_fill_whole_particles rest_density_calibrated
+      fluid_spec_matches_godot accuracy_dial_continuous accuracy_auto_knobs accuracy_budget_balanced
+      lattice_fill_whole_particles rest_density_calibrated
       viscosity_matches_formula hydrostatic_pressure
       neighbors_match_bruteforce isolated_particle_density
       density_uses_per_particle_mass velocity_clamped_by_magnitude

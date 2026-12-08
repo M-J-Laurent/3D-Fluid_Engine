@@ -458,6 +458,72 @@ void test_probe_sampling_rate_and_reference() {
     CHECK(s.probes.find("missing") == nullptr);
 }
 
+void test_accuracy_auto_knobs() {
+    // Auto knobs get resolved from the dial; manual ones are kept as set.
+    SimParams p;
+    Solver s(p);
+    const AccuracyBudget& b = s.accuracy_budget();
+    CHECK(s.params().speed_of_sound > 0 && s.params().speed_of_sound <= 1480);
+    CHECK(s.params().cfl_safety > 0 && s.params().cfl_safety <= 0.4);
+    CHECK(s.params().artificial_viscosity > 0);
+    CHECK(b.total_estimate > 0);
+    CHECK(!b.report().empty());
+    // Mach <= 0.1 (weakly-compressible limit) is always enforced on the auto c.
+    CHECK(b.speed_scale / s.params().speed_of_sound <= 0.1 + 1e-12);
+
+    std::string err;
+    SimParams q;
+    CHECK(set_param(q, "speed_of_sound", "123", &err));
+    CHECK(!q.auto_knobs.speed_of_sound);
+    Solver sq(q);
+    CHECK(sq.params().speed_of_sound == 123);
+    CHECK(set_param(q, "speed_of_sound", "auto", &err));
+    CHECK(q.auto_knobs.speed_of_sound);
+    // "auto" survives a dump/load round trip.
+    CHECK(dump_params(q).find("speed_of_sound = auto") != std::string::npos);
+
+    // An uncalibrated time model never tightens dt below the stability value;
+    // a calibrated one may (fine dial -> smaller cfl).
+    SimParams fine;
+    fine.order_of_inacuracy = 22;
+    Solver uncal(fine);
+    CHECK_NEAR(uncal.params().cfl_safety, 0.4, 1e-12);
+    fine.error_model.time_calibrated = true;
+    Solver cal(fine);
+    CHECK(cal.params().cfl_safety < 0.4);
+}
+
+void test_accuracy_budget_balanced() {
+    // Every auto knob keeps its estimated error <= balance_fraction * spatial error,
+    // unless a hard limit (stability, Mach 0.1, real water) binds it.
+    for (double dial : {27.0, 25.0, 22.0, 18.0}) {
+        SimParams p;
+        p.order_of_inacuracy = dial;
+        Solver s(p);
+        const AccuracyBudget& b = s.accuracy_budget();
+        double spatial = -1;
+        for (const auto& e : b.sources)
+            if (e.knob == "order_of_inacuracy") spatial = e.estimate;
+        CHECK(spatial > 0);
+        for (const auto& e : b.sources) {
+            if (!e.automatic || e.estimate < 0) continue;
+            const bool limited = e.setting.find("limit") != std::string::npos ||
+                                 e.setting.find("capped") != std::string::npos ||
+                                 e.setting.find("floor") != std::string::npos;
+            if (!limited) CHECK(e.estimate <= p.balance_fraction * spatial * (1 + 1e-9));
+        }
+    }
+    // A finer dial never gives a larger estimated total error.
+    double prev = 1e300;
+    for (double dial = 28; dial >= 20; dial -= 0.5) {
+        SimParams p;
+        p.order_of_inacuracy = dial;
+        Solver s(p);
+        CHECK(s.accuracy_budget().total_estimate <= prev * (1 + 1e-12));
+        prev = s.accuracy_budget().total_estimate;
+    }
+}
+
 struct TestCase {
     const char* name;
     void (*fn)();
@@ -469,6 +535,8 @@ const TestCase kTests[] = {
     {"kernel_viscosity_laplacian", test_kernel_viscosity_laplacian},
     {"fluid_spec_matches_godot", test_fluid_spec_matches_godot},
     {"accuracy_dial_continuous", test_accuracy_dial_continuous},
+    {"accuracy_auto_knobs", test_accuracy_auto_knobs},
+    {"accuracy_budget_balanced", test_accuracy_budget_balanced},
     {"lattice_fill_whole_particles", test_lattice_fill_whole_particles},
     {"rest_density_calibrated", test_rest_density_calibrated},
     {"viscosity_matches_formula", test_viscosity_matches_formula},

@@ -24,14 +24,16 @@ func _process(_delta):
 	lines.append("compression %.2f%s   Mach %.3f   CFL %.2f%s   energy %.0f J" % [
 		100.0 * s.max_compression, "%", s.mach_number, s.cfl_ratio,
 		"  (!)" if s.cfl_ratio > 1.0 else "", s.energy])
+	lines.append("accuracy dial %.2f: estimated error vs reality >= %.0f%s (provisional)" % [
+		s.accuracy_dial, 100.0 * s.estimated_error, "%"])
 	lines.append("colour: %s   tool: %s" % [COLOR_NAMES[s.color_mode], ["select", "interact"][viewer.selected_tool]])
 
-	for name in fluid.get_probe_names():
-		var r: Dictionary = fluid.get_probe(name)
+	for probe_name in fluid.get_probe_names():
+		var r: Dictionary = fluid.get_probe(probe_name)
 		if r.is_empty() or not r.has_sample:
 			continue
 		var line := "probe %s: p %.0f Pa (mean %.0f ± %.0f)  ρ %.1f  cov %.2f" % [
-			name, r.pressure, r.mean_pressure, r.sem_pressure, r.density, r.coverage]
+			probe_name, r.pressure, r.mean_pressure, r.sem_pressure, r.density, r.coverage]
 		if r.has_reference:
 			line += "   ref %.0f → err %+.1f%s" % [r.reference, 100.0 * r.relative_error, "%"]
 		lines.append(line)

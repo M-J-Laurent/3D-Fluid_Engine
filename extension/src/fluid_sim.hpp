@@ -81,6 +81,7 @@ public:
     void reset();
     bool set_param(const String& key, const String& value);  // applied on next reset()
     String get_params_text() const;
+    String get_accuracy_report() const;  // error budget of the accuracy dial (auto knobs resolved)
     void cycle_color_mode();
 
     // --- Probes (also usable before the sim starts; kept across reset()) ---

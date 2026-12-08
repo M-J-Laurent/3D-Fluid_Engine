@@ -46,6 +46,9 @@ Solver::Solver(const SimParams& params)
       spec_(FluidSpec::water(params.order_of_inacuracy, params.smoothing_rad_mult)),
       kernels_(spec_.smoothing_radius),
       rng_state_(params.seed) {
+    // Resolve every `auto` accuracy knob from the dial first: the stiffness,
+    // time step and damping below depend on it.
+    accuracy_ = balance_accuracy(params_, spec_);
     for (const auto& ps : params_.probes) probes.add(ps);
     // Kernel sum over an infinite cubic lattice at the particle spacing
     // (self included). rho = m * lattice_sum must equal rho0 at rest.

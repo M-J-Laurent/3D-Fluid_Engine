@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "sph/accuracy.hpp"
 #include "sph/fluid_spec.hpp"
 #include "sph/interaction.hpp"
 #include "sph/kernels.hpp"
@@ -89,7 +90,10 @@ public:
     SimStats compute_stats() const;
 
     int num_of_particles() const { return static_cast<int>(positions.size()); }
+    // Effective parameters: `auto` accuracy knobs resolved from the dial.
     const SimParams& params() const { return params_; }
+    // Error budget of these settings (see accuracy.hpp).
+    const AccuracyBudget& accuracy_budget() const { return accuracy_; }
     const FluidSpec& spec() const { return spec_; }
     const KernelSet& kernels() const { return kernels_; }
     real smoothing_radius() const { return spec_.smoothing_radius; }
@@ -155,6 +159,7 @@ private:
 
     SimParams params_;
     FluidSpec spec_;
+    AccuracyBudget accuracy_;
     KernelSet kernels_;
     // Lattice shared by fluid and walls: point (i,j,k) = lattice_origin_ + s*(i,j,k).
     Vec3 lattice_origin() const;

@@ -68,12 +68,29 @@ build/release/core/sph_run --dump-params
 Output folder: `params.cfg` (the exact parameters used), `stats.csv` (one row per frame),
 `frame_XXXXXX.csv` (`id,x,y,z,vx,vy,vz,density,pressure,mass`). Everything is in SI units: m, s, kg, Pa.
 
-Accuracy knobs:
-- `order_of_inacuracy`: **the accuracy dial**. It is continuous: each −1 gives 10× more particles per m³
-  (27 = 31 cm particles, 25 = 6.7 cm, 22 = 3.1 cm, 31 = 6.7 m for lake-scale runs).
-- `cfl_safety`: the time step.
-- `speed_of_sound`: stiffness.
-- `artificial_viscosity`: numerical damping.
+### Accuracy dial and error budget
+
+`order_of_inacuracy` is **the accuracy dial**. It is continuous: each −1 gives 10× more particles per m³
+(27 = 31 cm particles, 25 = 6.7 cm, 22 = 3.1 cm, 31 = 6.7 m for lake-scale runs).
+
+The other accuracy knobs are `speed_of_sound` (stiffness), `cfl_safety` (time step) and
+`artificial_viscosity` (numerical damping). They default to `auto`: the dial picks them so each one's
+error stays ≤ `balance_fraction` (0.25) of the particle-size error, within stability limits. Give a number
+to set one by hand.
+
+```sh
+build/release/core/sph_run --config configs/default.cfg --accuracy                           # error budget
+build/release/core/sph_run --config configs/default.cfg --set order_of_inacuracy=25 --accuracy
+```
+
+The budget lists every error source with:
+- its knob and whether that knob is auto or manual;
+- an estimated error vs reality;
+- how that estimate is known: theory / provisional / upper bound / unquantified.
+
+Known sources without a knob yet are listed too. The estimates are **provisional** until the calibration
+study runs. That study is planned once the integrator, adaptive resolution, surface cohesion and the
+surface/wall fixes are in. Its fitted constants go into `error_spatial_coeff`, `error_time_*`, etc.
 
 For high `speed_of_sound` also raise `max_substeps`; `sph_run` warns when the cap would break the CFL limit.
 

@@ -18,13 +18,10 @@ enum class SubstepMode { PERFORMANCE, QUALITY };
 
 struct SimParams {
     // --- Particle resolution (Fluid3D "inaccuracy" derivation, see FluidSpec) ---
-    int order_of_inacuracy = 27;
+    // The accuracy dial (continuous; see FluidSpec). 27 = 31 cm particles,
+    // 25 = 6.7 cm, 31 = 6.7 m. -1 = 10x more particles per m^3.
+    real order_of_inacuracy = 27;
     real smoothing_rad_mult = 4;
-    // Continuous resolution knob for accuracy/convergence studies: multiplies
-    // the particle spacing, radius and h (so neighbours per particle stay the
-    // same). 0.5 = 8x the particles. order_of_inacuracy only steps in factors
-    // of 10 in volume.
-    real resolution_scale = 1;
 
     // --- Domain: box of size boundary_dim centred on boundary_pos. No ceiling. ---
     Vec3 boundary_dim{4.6, 1.8, 4.6};

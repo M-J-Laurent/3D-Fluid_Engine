@@ -43,7 +43,7 @@ real smoothstep(real from, real to, real x) {
 
 Solver::Solver(const SimParams& params)
     : params_(params),
-      spec_(FluidSpec::water(params.order_of_inacuracy, params.smoothing_rad_mult, params.resolution_scale)),
+      spec_(FluidSpec::water(params.order_of_inacuracy, params.smoothing_rad_mult)),
       kernels_(spec_.smoothing_radius),
       rng_state_(params.seed) {
     for (const auto& ps : params_.probes) probes.add(ps);

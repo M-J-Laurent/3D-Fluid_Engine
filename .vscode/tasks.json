@@ -56,7 +56,7 @@
     {
       "label": "study: error vs particle size (hydrostatic)",
       "type": "shell",
-      "command": "${workspaceFolder}/build/release/core/sph_study.exe --config configs/hydrostatic_column.cfg --vary resolution_scale=1.6,1.26,1 --frames 240 --out runs/study_resolution.csv",
+      "command": "${workspaceFolder}/build/release/core/sph_study.exe --config configs/hydrostatic_column.cfg --vary order_of_inacuracy=25.6,25.3,25 --frames 240 --out runs/study_resolution.csv",
       "dependsOn": "core: build (release)",
       "problemMatcher": []
     },

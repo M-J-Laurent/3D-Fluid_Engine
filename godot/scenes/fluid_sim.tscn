@@ -37,19 +37,19 @@ shadow_enabled = true
 unique_name_in_owner = true
 config_file = "../configs/default.cfg"
 
-[node name="Probes" type="Node3D" parent="."]
+[node name="Probes" type="Node3D" parent="FluidSim"]
 
-[node name="Deep" type="Node3D" parent="Probes" node_paths=PackedStringArray("fluid")]
+[node name="Deep" type="Node3D" parent="FluidSim/Probes" node_paths=PackedStringArray("fluid")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.45, 0)
 script = ExtResource("3_probe")
-fluid = NodePath("../../FluidSim")
+fluid = NodePath("../..")
 stats_start_time = 2.0
 reference = 1
 
-[node name="TankFloor" type="Node3D" parent="Probes" node_paths=PackedStringArray("fluid")]
+[node name="TankFloor" type="Node3D" parent="FluidSim/Probes" node_paths=PackedStringArray("fluid")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.2, -0.55, 0)
 script = ExtResource("3_probe")
-fluid = NodePath("../../FluidSim")
+fluid = NodePath("../..")
 kind = 1
 box_size = Vector3(1, 0.5, 1)
 stats_start_time = 2.0

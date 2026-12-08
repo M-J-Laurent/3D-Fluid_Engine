@@ -1,6 +1,6 @@
 // sph_study: measure how the simulation error scales with a knob.
 //
-//   sph_study --config configs/hydrostatic_column.cfg --vary resolution_scale=2,1.41,1 --frames 240
+//   sph_study --config configs/hydrostatic_column.cfg --vary order_of_inacuracy=25.6,25.3,25 --frames 240
 //   sph_study --config configs/hydrostatic_column.cfg --vary cfl_safety=0.4,0.2,0.1
 //
 // Runs the scene once per value of the varied parameter (everything else equal,

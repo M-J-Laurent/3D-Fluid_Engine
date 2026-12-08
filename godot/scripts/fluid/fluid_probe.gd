@@ -2,6 +2,9 @@ class_name FluidProbe
 extends Node3D
 ## A sensor probe you place in the scene. It registers itself with the C++
 ## FluidSim, follows this node's position, and exposes the live reading.
+## Best placed as a CHILD of the FluidSim node, so box_size (in sim metres) and
+## the marker follow the FluidSim's render scale. Positions are converted to sim
+## metres with fluid.to_local(), so it works anywhere in the scene.
 ##
 ## Point probe: SPH-interpolated density / pressure / velocity at this position.
 ## Box probe: averages over the fluid particles inside a box_size box centred here.
@@ -42,7 +45,7 @@ func _ready():
 
 
 func _spec_text() -> String:
-	var p := global_position
+	var p := fluid.to_local(global_position)  # sim metres
 	var s: String
 	if kind == Kind.POINT:
 		s = "%s point %f %f %f" % [probe_name, p.x, p.y, p.z]
@@ -64,7 +67,7 @@ func _spec_text() -> String:
 func _process(_delta):
 	if _registered and global_position != _last_position:
 		_last_position = global_position
-		fluid.set_probe_position(probe_name, global_position)
+		fluid.set_probe_position(probe_name, fluid.to_local(global_position))
 
 
 func _exit_tree():

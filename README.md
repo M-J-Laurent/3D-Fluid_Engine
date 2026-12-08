@@ -68,9 +68,20 @@ build/release/core/sph_run --dump-params
 Output folder: `params.cfg` (the exact parameters used), `stats.csv` (one row per frame),
 `frame_XXXXXX.csv` (`id,x,y,z,vx,vy,vz,density,pressure,mass`). Everything is in SI units: m, s, kg, Pa.
 
-Accuracy knobs: `order_of_inacuracy` (coarse, factors of 10 in volume), `resolution_scale` (continuous;
-0.5 = 8× the particles), `cfl_safety` (time step), `speed_of_sound` (stiffness), `artificial_viscosity`.
+Accuracy knobs:
+- `order_of_inacuracy`: **the accuracy dial**. It is continuous: each −1 gives 10× more particles per m³
+  (27 = 31 cm particles, 25 = 6.7 cm, 22 = 3.1 cm, 31 = 6.7 m for lake-scale runs).
+- `cfl_safety`: the time step.
+- `speed_of_sound`: stiffness.
+- `artificial_viscosity`: numerical damping.
+
 For high `speed_of_sound` also raise `max_substeps`; `sph_run` warns when the cap would break the CFL limit.
+
+**Scale vs. real life:** the sim always works in real metres. A big domain (lake) is simulated with a higher
+`order_of_inacuracy` (bigger particles), not with a "1 sim metre = N real metres" factor. Under gravity
+(Froude) scaling the two are mathematically identical, and a scale factor would additionally get viscosity
+and surface tension wrong. To *view* a big domain, scale the `FluidSim` node in Godot (render scale): physics,
+probes and HUD stay in real metres.
 
 ## Probes and error measurement
 
@@ -101,7 +112,7 @@ observed convergence order p (error ~ spacing^p or dt^p). It uses the probe refe
 and Richardson extrapolation when they don't:
 
 ```sh
-build/release/core/sph_study --config configs/hydrostatic_column.cfg --vary resolution_scale=1.6,1.26,1
+build/release/core/sph_study --config configs/hydrostatic_column.cfg --vary order_of_inacuracy=25.6,25.3,25
 build/release/core/sph_study --config configs/hydrostatic_column.cfg --vary cfl_safety=0.4,0.2,0.1
 ```
 

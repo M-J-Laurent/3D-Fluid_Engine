@@ -284,8 +284,14 @@ void FluidSim::queue_interaction(const Dictionary& d) {
     }
     sph::Interaction it;
     it.type = static_cast<sph::InteractionType>(type);
-    it.ray_origin = to_sph(d.get("ray_origin", Vector3()));
-    it.ray_dir = to_sph(d.get("ray_dir", Vector3()));
+    // Rays come from the camera in scene (global) space; the sim works in this
+    // node's local space (= real metres). Converting here lets the FluidSim
+    // node be moved/scaled freely (e.g. scale 0.001 to view a 2 km lake as 2 m).
+    const Transform3D to_sim = is_inside_tree() ? get_global_transform().affine_inverse() : Transform3D();
+    const Vector3 origin = d.get("ray_origin", Vector3());
+    const Vector3 dir = d.get("ray_dir", Vector3());
+    it.ray_origin = to_sph(to_sim.xform(origin));
+    it.ray_dir = to_sph(to_sim.basis.xform(dir).normalized());
     it.attract = static_cast<bool>(d.get("attract", true));
     solver_->queue_interaction(it);
 }

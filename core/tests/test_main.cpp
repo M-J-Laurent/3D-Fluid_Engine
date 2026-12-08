@@ -98,9 +98,23 @@ void test_fluid_spec_matches_godot() {
     Solver s(p);
     CHECK(s.spec().inacurate_molecules_per_CubicMeter == 33);
     CHECK_NEAR(s.spec().inacurate_CubicMeter_per_molecule, 0.02989, 1e-12);
-    CHECK_NEAR(s.spec().inacurate_radius, 0.1925, 1e-12);
-    CHECK_NEAR(s.smoothing_radius(), 0.77, 1e-12);
+    // Godot snapped the radius to 0.1 mm (0.1925); the core no longer snaps (continuous dial).
+    CHECK_NEAR(s.spec().inacurate_radius, 0.1925, 1e-4);
+    CHECK_NEAR(s.smoothing_radius(), 0.77, 4e-4);
     CHECK_NEAR(std::pow(s.spec().particle_spacing, 3), 0.02989, 1e-12);
+}
+
+void test_accuracy_dial_continuous() {
+    // Each -1 in order_of_inacuracy = 10x smaller particle volume, continuously,
+    // including below 25 (Fluid3D.gd's hidden floor is gone).
+    auto vol = [](double order) { return FluidSpec::water(order, 4).inacurate_CubicMeter_per_molecule; };
+    CHECK_NEAR(vol(27), 0.02989, 1e-12);
+    CHECK_NEAR(vol(25) / vol(26), 0.1, 1e-12);
+    CHECK_NEAR(vol(23) / vol(24), 0.1, 1e-12);
+    CHECK_NEAR(vol(25.5) / vol(25), std::sqrt(10.0), 1e-9);
+    for (double o = 22; o < 31; o += 0.25) CHECK(vol(o) < vol(o + 0.25));
+    const FluidSpec f = FluidSpec::water(24.3, 4);
+    CHECK_NEAR(f.smoothing_radius / f.particle_spacing, 4 * std::cbrt(3 / (4 * PI)), 1e-12);  // h/spacing fixed
 }
 
 void test_lattice_fill_whole_particles() {
@@ -454,6 +468,7 @@ const TestCase kTests[] = {
     {"kernel_spiky_gradient", test_kernel_spiky_gradient},
     {"kernel_viscosity_laplacian", test_kernel_viscosity_laplacian},
     {"fluid_spec_matches_godot", test_fluid_spec_matches_godot},
+    {"accuracy_dial_continuous", test_accuracy_dial_continuous},
     {"lattice_fill_whole_particles", test_lattice_fill_whole_particles},
     {"rest_density_calibrated", test_rest_density_calibrated},
     {"viscosity_matches_formula", test_viscosity_matches_formula},

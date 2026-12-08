@@ -93,9 +93,8 @@ Setter bool_field(bool SimParams::*f) {
 
 const std::map<std::string, Setter>& setters() {
     static const std::map<std::string, Setter> table = {
-        {"order_of_inacuracy", int_field(&SimParams::order_of_inacuracy)},
+        {"order_of_inacuracy", real_field(&SimParams::order_of_inacuracy)},
         {"smoothing_rad_mult", real_field(&SimParams::smoothing_rad_mult)},
-        {"resolution_scale", real_field(&SimParams::resolution_scale)},
         {"boundary_dim", vec_field(&SimParams::boundary_dim)},
         {"boundary_pos", vec_field(&SimParams::boundary_pos)},
         {"fluid_dim", vec_field(&SimParams::fluid_dim)},
@@ -193,9 +192,8 @@ bool load_params_file(SimParams& p, const std::string& path, std::string* err) {
 std::string dump_params(const SimParams& p) {
     std::ostringstream o;
     auto vec = [](const Vec3& v) { return fmt_real(v.x) + ", " + fmt_real(v.y) + ", " + fmt_real(v.z); };
-    o << "order_of_inacuracy = " << p.order_of_inacuracy << "\n"
+    o << "order_of_inacuracy = " << fmt_real(p.order_of_inacuracy) << "\n"
       << "smoothing_rad_mult = " << fmt_real(p.smoothing_rad_mult) << "\n"
-      << "resolution_scale = " << fmt_real(p.resolution_scale) << "\n"
       << "boundary_dim = " << vec(p.boundary_dim) << "\n"
       << "boundary_pos = " << vec(p.boundary_pos) << "\n"
       << "fluid_dim = " << vec(p.fluid_dim) << "\n"

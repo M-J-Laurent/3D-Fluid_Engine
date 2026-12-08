@@ -8,6 +8,13 @@
 //
 // The GDScript-facing API mirrors Fluid3D.gd where scripts used it:
 // queue_interaction(dict), pause/resume/toggle_pause/step, selection_changed.
+//
+// Spaces: the simulation runs in this node's LOCAL space, in real metres
+// (double precision). Scale/move the node to change only how it is displayed
+// (render scale), e.g. scale 0.001 shows a 2 km lake as 2 m. Interaction
+// rays are given in GLOBAL space and converted. Every position in/out of this
+// API (particles, probes) is in sim metres (local space): use to_local() /
+// to_global() to convert.
 
 #include <memory>
 

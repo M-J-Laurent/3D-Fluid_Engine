@@ -13,6 +13,7 @@
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include "sph/calibration.hpp"
 #include "sph/params.hpp"
 
 namespace godot {
@@ -70,6 +71,10 @@ void FluidSim::build_solver() {
         }
     }
     params_.debug = params_.debug || debug_;
+    // Measure this machine/scene and plan the knobs for balance_mode
+    // (TARGET_FPS picks the finest resolution that keeps up in real time).
+    prepare_report_ = String(sph::prepare_accuracy(params_).c_str());
+    if (debug_) UtilityFunctions::print(prepare_report_);
     for (const auto& ps : runtime_probes_) {
         if (!find_param_probe(ps.name)) params_.probes.push_back(ps);
     }
@@ -334,7 +339,7 @@ bool FluidSim::set_param(const String& key, const String& value) {
 String FluidSim::get_params_text() const { return String(sph::dump_params(params_).c_str()); }
 
 String FluidSim::get_accuracy_report() const {
-    return solver_ ? String(solver_->accuracy_budget().report().c_str()) : String();
+    return solver_ ? prepare_report_ + String(solver_->accuracy_budget().report().c_str()) : String();
 }
 
 void FluidSim::cycle_color_mode() { color_mode_ = static_cast<ColorMode>((color_mode_ + 1) % 4); }

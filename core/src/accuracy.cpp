@@ -106,7 +106,8 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
     {
         const real vmax = p.speed_of_sound + p.velocity_limit;
         auto cfl_for = [&](Integrator it, std::string& why) {
-            const real x = std::pow(f * e_spatial / std::max(m.time_coeff, real(1e-12)), real(1) / integrator_order(it));
+            const TimeModel& tm = m.time[static_cast<int>(it)];
+            const real x = std::pow(f * e_spatial / std::max(tm.coeff, real(1e-12)), real(1) / tm.order);
             const real dt_target = x * s / std::max(U, real(1e-9));
             real cfl = dt_target * vmax / h;
             why = "balanced";
@@ -145,7 +146,8 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
                     std::to_string(integrator_evaluations(p.integrator)) + " evaluations/step)" +
                     (why.empty() ? "" : ", " + why);
         e.automatic = p.auto_knobs.cfl_safety && p.auto_knobs.integrator;
-        e.estimate = m.time_coeff * std::pow(U * dt / s, integrator_order(p.integrator));
+        const TimeModel& tm = m.time[static_cast<int>(p.integrator)];
+        e.estimate = tm.coeff * std::pow(U * dt / s, tm.order);
         e.basis = m.time_calibrated ? ErrorBasis::PROVISIONAL : ErrorBasis::BOUND;
         e.note = "C*(U dt/spacing)^order; dt study (cfl 0.4->0.1) was below noise";
         b.sources.push_back(e);

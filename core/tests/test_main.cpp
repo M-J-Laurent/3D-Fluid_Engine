@@ -10,8 +10,10 @@
 #include <random>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
+#include "sph/calibration.hpp"
 #include "sph/kernels.hpp"
 #include "sph/neighbors.hpp"
 #include "sph/params.hpp"
@@ -225,18 +227,13 @@ void test_hydrostatic_pressure() {
     CHECK_NEAR(ratio, 1.0, 0.1);
 }
 
-void test_neighbors_match_bruteforce() {
-    std::mt19937_64 rng(42);
-    std::uniform_real_distribution<double> U(-3, 3);  // includes negative coordinates
-    std::vector<Vec3> pts(1500);
-    for (auto& p : pts) p = {U(rng), U(rng), U(rng)};
-    pts[7] = pts[3];  // an exactly coincident pair
-    const double h = 0.5;
-    NeighborGrid grid;
-    grid.build(pts, h);
+// Brute-force check of the hash-built neighbour lists for a point cloud.
+bool neighbors_exact(const std::vector<Vec3>& pts, double h, size_t table_size) {
+    SpatialHash hash;
+    hash.build(pts, h, table_size);
     NeighborList nl;
-    build_neighbor_lists(grid, pts, h, nl);
-    CHECK(nl.neighbor_offsets.size() == pts.size() + 1);
+    build_neighbor_lists(hash, pts, h, nl);
+    if (nl.neighbor_offsets.size() != pts.size() + 1) return false;
     for (size_t i = 0; i < pts.size(); ++i) {
         std::vector<int> got(nl.neighbor_indices.begin() + nl.neighbor_offsets[i],
                              nl.neighbor_indices.begin() + nl.neighbor_offsets[i + 1]);
@@ -244,13 +241,97 @@ void test_neighbors_match_bruteforce() {
         for (size_t j = 0; j < pts.size(); ++j)
             if (j != i && distance_squared(pts[i], pts[j]) < h * h) want.push_back(static_cast<int>(j));
         std::sort(got.begin(), got.end());
-        CHECK(std::adjacent_find(got.begin(), got.end()) == got.end());  // no duplicates
-        if (got != want) {
+        if (std::adjacent_find(got.begin(), got.end()) != got.end() || got != want) {  // no duplicates, none missing
             std::printf("  neighbor mismatch at %zu: got %zu want %zu\n", i, got.size(), want.size());
-            ++g_failures;
-            return;
+            return false;
         }
     }
+    return true;
+}
+
+void test_neighbors_match_bruteforce() {
+    std::mt19937_64 rng(42);
+    std::uniform_real_distribution<double> U(-3, 3);  // includes negative coordinates
+    std::vector<Vec3> pts(1500);
+    for (auto& p : pts) p = {U(rng), U(rng), U(rng)};
+    pts[7] = pts[3];  // an exactly coincident pair
+    CHECK(neighbors_exact(pts, 0.5, 0));
+}
+
+void test_spatial_hash_unbounded_and_collisions() {
+    // Infinite space: a cloud far from the origin, straddling negative
+    // coordinates, and two clusters 100 km apart: still exact.
+    std::mt19937_64 rng(7);
+    std::uniform_real_distribution<double> U(-1, 1);
+    std::vector<Vec3> pts;
+    for (int i = 0; i < 600; ++i) pts.push_back(Vec3{-5e6 + U(rng), 3e6 + U(rng), U(rng)});
+    for (int i = 0; i < 600; ++i) pts.push_back(Vec3{1e5 + U(rng), -1e5 + U(rng), 2e5 + U(rng)});
+    CHECK(neighbors_exact(pts, 0.3, 0));
+    // Forced hash collisions: an 8-bucket table puts many cells in each bucket.
+    // Results must still be exact (cells are compared, not just buckets).
+    std::vector<Vec3> small(800);
+    for (auto& p : small) p = {3 * U(rng), 3 * U(rng), 3 * U(rng)};
+    CHECK(neighbors_exact(small, 0.4, 8));
+}
+
+void test_spatial_hash_aabb_query() {
+    // A collision box asks "which particles are inside me?"
+    std::mt19937_64 rng(3);
+    std::uniform_real_distribution<double> U(-2, 2);
+    std::vector<Vec3> pts(3000);
+    for (auto& p : pts) p = {U(rng), U(rng), U(rng)};
+    SpatialHash hash;
+    hash.build(pts, 0.25);
+    for (const auto& box : {std::pair<Vec3, Vec3>{{-0.3, -0.1, 0.2}, {0.4, 0.9, 0.7}},
+                            std::pair<Vec3, Vec3>{{-5, -5, -5}, {5, 5, 5}},      // larger than the cloud
+                            std::pair<Vec3, Vec3>{{1.9, 1.9, 1.9}, {1.95, 1.95, 1.95}}}) {
+        std::vector<int> got, want;
+        hash.for_each_in_aabb(box.first, box.second, pts, [&](int32_t j) { got.push_back(j); });
+        for (int j = 0; j < (int)pts.size(); ++j) {
+            const Vec3& q = pts[j];
+            if (q.x >= box.first.x && q.y >= box.first.y && q.z >= box.first.z && q.x <= box.second.x &&
+                q.y <= box.second.y && q.z <= box.second.z)
+                want.push_back(j);
+        }
+        std::sort(got.begin(), got.end());
+        CHECK(got == want);
+    }
+}
+
+void test_particle_sort_keeps_identity() {
+    // Reordering into the packed list must move every per-particle value with
+    // its particle: ids stay unique and map back, and the physics doesn't care
+    // about the order (mass, momentum, energy identical before/after a sort).
+    SimParams p;
+    Solver s(p);
+    s.generate_water();
+    RealtimeDriver d(s);
+    for (int f = 0; f < 20; ++f) d.tick(1.0 / 60);
+    std::vector<std::pair<uint32_t, Vec3>> before;
+    for (int i = 0; i < s.num_of_particles(); ++i) before.push_back({s.particle_ids[i], s.positions[i]});
+    const SimStats st0 = s.compute_stats();
+    s.sort_particles();
+    const SimStats st1 = s.compute_stats();
+    CHECK_NEAR(st1.kinetic_energy, st0.kinetic_energy, 1e-9 * std::fabs(st0.kinetic_energy) + 1e-12);
+    CHECK_NEAR(st1.potential_energy, st0.potential_energy, 1e-9 * std::fabs(st0.potential_energy));
+    std::vector<int> seen(s.num_of_particles(), 0);
+    for (const auto& [id, pos] : before) {
+        const int idx = s.index_of_id(id);
+        CHECK(idx >= 0);
+        if (idx < 0) return;
+        CHECK(s.positions[idx] == pos);
+        CHECK(s.particle_ids[idx] == id);
+        ++seen[idx];
+    }
+    CHECK(std::all_of(seen.begin(), seen.end(), [](int c) { return c == 1; }));
+    // Packed: particles of the same cell are now contiguous in memory.
+    const auto& cells = s.fluid_hash().particle_cells();
+    int runs = 1;
+    for (size_t i = 1; i < cells.size(); ++i)
+        if (cells[i] != cells[i - 1]) ++runs;
+    std::set<std::tuple<int, int, int>> distinct;
+    for (const auto& c : cells) distinct.insert({c.x, c.y, c.z});
+    CHECK(runs <= static_cast<int>(distinct.size()) * 2);  // ~1 run per cell (bucket collisions may split a few)
 }
 
 void test_isolated_particle_density() {
@@ -523,7 +604,10 @@ void test_integrators_agree_and_converge() {
         s.generate_water();
         RealtimeDriver d(s);
         for (int f = 0; f < 12; ++f) d.tick(1.0 / 60);  // 0.2 s
-        return s.positions;
+        // Particle data is reordered every step: compare particles by stable id.
+        std::vector<Vec3> by_id(s.num_of_particles());
+        for (int i = 0; i < s.num_of_particles(); ++i) by_id[s.particle_ids[i]] = s.positions[i];
+        return by_id;
     };
     const auto ref = run(Integrator::RK4, 0.1);
     auto err = [&](const std::vector<Vec3>& x) {
@@ -615,6 +699,78 @@ void test_surface_tension_laplace() {
     CHECK_NEAR(inward / expected, 1.0, 0.2);
 }
 
+SimParams dam_break_params() {
+    SimParams p;
+    p.order_of_inacuracy = 25.8;
+    p.boundary_dim = {2.0, 1.2, 0.5};
+    p.boundary_pos = {0, 0, 0};
+    p.fluid_dim = {0.6, 0.6, 0.5};
+    p.fluid_pos = {-0.7, -0.3, 0};
+    p.max_substeps = 100000;
+    return p;
+}
+
+void test_time_error_measurement() {
+    // Trajectory Richardson on a moving scene: symplectic Euler must show
+    // first order, and higher-order integrators a smaller error.
+    SimParams p = dam_break_params();
+    Solver s(p);
+    s.generate_water();
+    RealtimeDriver d(s);
+    for (int f = 0; f < 3; ++f) d.tick(1.0 / 60);
+    const double dt = d.stability_dt();
+    const TimeErrorMeasurement e = measure_time_error(s, Integrator::SYMPLECTIC_EULER, dt, 0.05);
+    const TimeErrorMeasurement r = measure_time_error(s, Integrator::RK4, dt, 0.05);
+    std::printf("  Euler order %.2f err %.3g | RK4 order %.2f err %.3g (relative, per flow time)\n",
+                e.observed_order, e.relative_error, r.observed_order, r.relative_error);
+    CHECK(e.resolved);
+    CHECK_NEAR(e.observed_order, 1.0, 0.3);
+    CHECK(r.relative_error < e.relative_error);
+    CHECK(e.model.coeff > 0);
+}
+
+void test_planner_meets_goals() {
+    // Fixed machine speed (no benchmark) so the plan is deterministic.
+    CostModel cm;
+    cm.seconds_per_particle_eval = 1e-6;
+    cm.seconds_per_evaluation_fixed = 5e-4;
+    {
+        SimParams p = dam_break_params();
+        p.balance_mode = BalanceMode::TARGET_ERROR;
+        p.target_error = 0.2;
+        const PlanResult r = plan_accuracy(p, cm);
+        CHECK(r.ok);
+        CHECK(r.predicted_error <= 0.2);
+        // Cheapest-ness: one dial step coarser must miss the target.
+        SimParams coarser = p;
+        coarser.order_of_inacuracy += 0.1;
+        Solver sc(coarser);
+        CHECK(sc.accuracy_budget().total_estimate > 0.2 * 0.95);
+    }
+    {
+        SimParams p = dam_break_params();
+        p.balance_mode = BalanceMode::TARGET_COMPUTE;
+        p.target_compute_time = 30;
+        p.sim_duration = 10;
+        const PlanResult r = plan_accuracy(p, cm);
+        CHECK(r.ok);
+        CHECK(r.predicted_cost_per_sim_second <= 3.0 + 1e-9);
+        // More budget never gives a worse plan.
+        SimParams q = dam_break_params();
+        q.balance_mode = BalanceMode::TARGET_COMPUTE;
+        q.target_compute_time = 300;
+        q.sim_duration = 10;
+        const PlanResult r2 = plan_accuracy(q, cm);
+        CHECK(r2.predicted_error <= r.predicted_error);
+    }
+    {
+        SimParams p = dam_break_params();
+        const double dial = p.order_of_inacuracy;
+        const PlanResult r = plan_accuracy(p, cm);  // DIAL: no-op
+        CHECK(r.ok && p.order_of_inacuracy == dial);
+    }
+}
+
 struct TestCase {
     const char* name;
     void (*fn)();
@@ -630,11 +786,16 @@ const TestCase kTests[] = {
     {"accuracy_budget_balanced", test_accuracy_budget_balanced},
     {"integrators_agree_and_converge", test_integrators_agree_and_converge},
     {"surface_tension_laplace", test_surface_tension_laplace},
+    {"time_error_measurement", test_time_error_measurement},
+    {"planner_meets_goals", test_planner_meets_goals},
     {"lattice_fill_whole_particles", test_lattice_fill_whole_particles},
     {"rest_density_calibrated", test_rest_density_calibrated},
     {"viscosity_matches_formula", test_viscosity_matches_formula},
     {"hydrostatic_pressure", test_hydrostatic_pressure},
     {"neighbors_match_bruteforce", test_neighbors_match_bruteforce},
+    {"spatial_hash_unbounded_and_collisions", test_spatial_hash_unbounded_and_collisions},
+    {"spatial_hash_aabb_query", test_spatial_hash_aabb_query},
+    {"particle_sort_keeps_identity", test_particle_sort_keeps_identity},
     {"isolated_particle_density", test_isolated_particle_density},
     {"density_uses_per_particle_mass", test_density_uses_per_particle_mass},
     {"velocity_clamped_by_magnitude", test_velocity_clamped_by_magnitude},

@@ -90,11 +90,16 @@ void Solver::resize_state(size_t n) {
     accelerations.resize(n);
     density_rates.resize(n);
     surface_normals_.resize(n);
+    particle_ids.resize(n);
 }
 
 void Solver::clear_particles() {
     resize_state(0);
     neighbors = {};
+    next_id_ = 0;
+    index_of_id_.clear();
+    interact_.selectedParticleIDX = -1;
+    interact_.selected_id = -1;
 }
 
 int Solver::add_particle(const Vec3& position, const Vec3& velocity, real mass) {
@@ -107,8 +112,52 @@ int Solver::add_particle(const Vec3& position, const Vec3& velocity, real mass) 
     densities[i] = params_.target_density;  // a sensible start for CONTINUITY; SUMMATION recomputes it
     pressures[i] = 0;
     xsph_velocity_correction[i] = {};
+    particle_ids[i] = next_id_++;
+    index_of_id_.push_back(static_cast<int32_t>(i));
     return static_cast<int>(i);
 }
+
+namespace {
+// Reorders v into `order` (new[k] = old[order[k]]).
+template <typename T>
+void permute(std::vector<T>& v, const std::vector<int32_t>& order, std::vector<T>& scratch) {
+    if (v.size() != order.size()) return;
+    scratch.resize(v.size());
+    for (size_t k = 0; k < order.size(); ++k) scratch[k] = v[order[k]];
+    v.swap(scratch);
+}
+}  // namespace
+
+void Solver::rebuild_id_index() {
+    index_of_id_.assign(next_id_, -1);
+    for (size_t i = 0; i < particle_ids.size(); ++i) index_of_id_[particle_ids[i]] = static_cast<int32_t>(i);
+}
+
+void Solver::sort_particles() {
+    // Hash, then physically reorder every per-particle array into the packed
+    // list order so neighbours are adjacent in memory (Green 2010, Ihmsen 2011).
+    fluid_hash_.build(positions, spec_.smoothing_radius);
+    const std::vector<int32_t> order = fluid_hash_.sorted_indices();
+    std::vector<Vec3> sv;
+    std::vector<real> sr;
+    std::vector<uint32_t> su;
+    permute(positions, order, sv);
+    permute(velocities, order, sv);
+    permute(prev_positions, order, sv);
+    permute(xsph_velocity_correction, order, sv);
+    permute(densities, order, sr);
+    permute(pressures, order, sr);
+    permute(masses, order, sr);
+    permute(particle_ids, order, su);
+    fluid_hash_.adopt_sorted_order();
+    rebuild_id_index();
+    // Indices changed: re-point the selection by its stable id. (Neighbour
+    // lists are rebuilt by the next evaluate().)
+    interact_.selectedParticleIDX =
+        interact_.selected_id >= 0 ? index_of_id(static_cast<uint32_t>(interact_.selected_id)) : -1;
+}
+
+
 
 Vec3 Solver::lattice_origin() const {
     // Lowest position a particle centre may occupy (handle_bounds keeps centres >= r from walls).
@@ -130,7 +179,7 @@ void Solver::clear_boundary() {
     boundary_densities.clear();
     boundary_neighbors = {};
     wall_fluid_neighbors = {};
-    boundary_grid_dirty_ = true;
+    boundary_hash_ = SpatialHash{};
 }
 
 void Solver::build_container_walls(int layers) {
@@ -152,6 +201,14 @@ void Solver::build_container_walls(int layers) {
                 // resting wall-adjacent particle see exactly rho0.
                 boundary_masses.push_back(particle_mass_);
             }
+    // Walls are static: hash and pack them once.
+    boundary_hash_.build(boundary_positions, spec_.smoothing_radius);
+    const std::vector<int32_t> order = boundary_hash_.sorted_indices();
+    std::vector<Vec3> sv;
+    std::vector<real> sr;
+    permute(boundary_positions, order, sv);
+    permute(boundary_masses, order, sr);
+    boundary_hash_.adopt_sorted_order();
     boundary_pressures.assign(boundary_positions.size(), 0);
     boundary_densities.assign(boundary_positions.size(), params_.target_density);
 }
@@ -207,7 +264,10 @@ void Solver::generate_water() {
         densities[i] = density_from_pressure(pressures[i]);
         prev_positions[i] = positions[i];
         xsph_velocity_correction[i] = {};
+        particle_ids[i] = static_cast<uint32_t>(i);
     }
+    next_id_ = static_cast<uint32_t>(positions.size());
+    rebuild_id_index();
 }
 
 // ---------------------------------------------------------------------------
@@ -215,6 +275,7 @@ void Solver::generate_water() {
 
 void Solver::simulation_step(real dt) {
     process_interaction_queue();
+    sort_particles();  // packed list: reorder by cell once per substep (never mid-integrator)
     switch (params_.integrator) {
         case Integrator::SYMPLECTIC_EULER: step_symplectic_euler(dt); break;
         case Integrator::VERLET: step_verlet(dt); break;
@@ -332,18 +393,16 @@ void Solver::finish_step() {
 }
 
 void Solver::rebuild_neighbors() {
-    grid_.build(positions, spec_.smoothing_radius);
-    build_neighbor_lists(grid_, positions, spec_.smoothing_radius, neighbors);
+    // Re-hash at the current positions (no reorder: integrators hold per-index
+    // stage data mid-step). Cheap: O(N) counting sort.
+    fluid_hash_.build(positions, spec_.smoothing_radius);
+    build_neighbor_lists(fluid_hash_, positions, spec_.smoothing_radius, neighbors);
     if (boundary_positions.empty()) {
         boundary_neighbors.neighbor_indices.clear();
         boundary_neighbors.neighbor_offsets.assign(positions.size() + 1, 0);
         return;
     }
-    if (boundary_grid_dirty_) {  // walls are static: bin them once
-        boundary_grid_.build(boundary_positions, spec_.smoothing_radius);
-        boundary_grid_dirty_ = false;
-    }
-    build_cross_neighbor_lists(boundary_grid_, boundary_positions, positions, spec_.smoothing_radius,
+    build_cross_neighbor_lists(boundary_hash_, boundary_positions, positions, spec_.smoothing_radius,
                                boundary_neighbors);
 }
 
@@ -402,7 +461,7 @@ void Solver::compute_wall_pressures() {
     // Adami et al. (2012): Shepard-extrapolate the fluid pressure onto each wall
     // particle, plus the hydrostatic part the fluid would have at the wall:
     //   p_w = ( sum_f p_f W_wf + g . sum_f rho_f (x_w - x_f) W_wf ) / sum_f W_wf
-    build_cross_neighbor_lists(grid_, positions, boundary_positions, spec_.smoothing_radius, wall_fluid_neighbors);
+    build_cross_neighbor_lists(fluid_hash_, positions, boundary_positions, spec_.smoothing_radius, wall_fluid_neighbors);
     const auto& idx = wall_fluid_neighbors.neighbor_indices;
     const auto& off = wall_fluid_neighbors.neighbor_offsets;
     const Vec3 g{0, -params_.gravConstant, 0};
@@ -775,11 +834,15 @@ int Solver::find_closest_particle_to_ray(const Vec3& origin, const Vec3& dir) co
 void Solver::process_interaction_queue() {
     for (const Interaction& it : interaction_queue_.drain()) {
         switch (it.type) {
-            case InteractionType::SELECT_AT_RAY:
-                interact_.selectedParticleIDX = find_closest_particle_to_ray(it.ray_origin, it.ray_dir);
+            case InteractionType::SELECT_AT_RAY: {
+                const int idx = find_closest_particle_to_ray(it.ray_origin, it.ray_dir);
+                interact_.selectedParticleIDX = idx;
+                interact_.selected_id = idx >= 0 ? static_cast<long long>(particle_ids[idx]) : -1;
                 break;
+            }
             case InteractionType::CLEAR_SELECTION:
                 interact_.selectedParticleIDX = -1;
+                interact_.selected_id = -1;
                 break;
             case InteractionType::ATTRACT_REPULSE_START: {
                 const int idx = find_closest_particle_to_ray(it.ray_origin, it.ray_dir);
@@ -828,18 +891,9 @@ ProbeSample Solver::sample_probe(const ProbeSpec& spec) const {
             first_moment += d * w;
             ++s.particles;
         };
-        if (neighbors.neighbor_offsets.size() == positions.size() + 1 && !positions.empty()) {
-            // The grid was built this substep from the current positions.
-            int64_t cx, cy, cz;
-            grid_.cell_of(x, cx, cy, cz);
-            const auto& ids = grid_.sorted_ids();
-            for (int64_t dx = -1; dx <= 1; ++dx)
-                for (int64_t dy = -1; dy <= 1; ++dy)
-                    for (int64_t dz = -1; dz <= 1; ++dz) {
-                        int32_t b, e;
-                        if (grid_.find_cell(cx + dx, cy + dy, cz + dz, b, e))
-                            for (int32_t k = b; k < e; ++k) visit(ids[k]);
-                    }
+        if (fluid_hash_.size() == positions.size() && !positions.empty()) {
+            // The hash was built this substep from the current positions.
+            fluid_hash_.for_each_near(x, h, positions, [&](int32_t j) { visit(j); });
         } else {
             for (int j = 0; j < num_of_particles(); ++j) visit(j);
         }

@@ -15,6 +15,7 @@
 #include <fstream>
 #include <string>
 
+#include "sph/calibration.hpp"
 #include "sph/io.hpp"
 #include "sph/params.hpp"
 #include "sph/solver.hpp"
@@ -92,6 +93,8 @@ int main(int argc, char** argv) {
     if (dump) { std::fputs(sph::dump_params(params).c_str(), stdout); return 0; }
     if (log_every < 0) log_every = params.physics_hz;
 
+    // Measure this machine / this scene and plan the knobs for balance_mode.
+    std::fputs(sph::prepare_accuracy(params).c_str(), stdout);
     sph::Solver solver(params);
     solver.generate_water();
     sph::RealtimeDriver driver(solver);
@@ -117,6 +120,14 @@ int main(int argc, char** argv) {
                      static_cast<int>(std::ceil(frame_dt / driver.stability_dt())));
     }
     std::fputs(solver.accuracy_budget().report().c_str(), stdout);
+    if (params.seconds_per_particle_eval > 0) {
+        sph::CostModel cm;
+        cm.seconds_per_particle_eval = params.seconds_per_particle_eval;
+        cm.seconds_per_evaluation_fixed = params.seconds_per_evaluation_fixed;
+        const double per_sim_s = sph::estimate_cost_per_sim_second(solver.params(), solver.spec(), cm);
+        std::printf("estimated compute: %.3g s per simulated second -> %.4g s for %lld frames (%.3g s simulated)\n",
+                    per_sim_s, per_sim_s * frames * frame_dt, frames, frames * frame_dt);
+    }
     if (accuracy_only) return 0;
 
     std::ofstream stats_file;

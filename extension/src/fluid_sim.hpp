@@ -133,6 +133,7 @@ private:
 
     sph::SimParams params_;                     // config file + runtime probes (used by reset)
     std::vector<sph::ProbeSpec> runtime_probes_;  // added from scripts; survive config reloads
+    String prepare_report_;                       // machine benchmark, time calibration, plan
     std::unique_ptr<sph::Solver> solver_;
     std::unique_ptr<sph::RealtimeDriver> driver_;
     sph::SimStats stats_;

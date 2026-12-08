@@ -150,11 +150,34 @@ const std::map<std::string, Setter>& setters() {
              p.auto_knobs.integrator = false;
              return true;
          }},
+        {"balance_mode",
+         [](SimParams& p, const std::string& v) {
+             const std::string t = trim(v);
+             if (t == "DIAL") p.balance_mode = BalanceMode::DIAL;
+             else if (t == "TARGET_ERROR") p.balance_mode = BalanceMode::TARGET_ERROR;
+             else if (t == "TARGET_FPS") p.balance_mode = BalanceMode::TARGET_FPS;
+             else if (t == "TARGET_COMPUTE") p.balance_mode = BalanceMode::TARGET_COMPUTE;
+             else return false;
+             return true;
+         }},
+        {"target_error", real_field(&SimParams::target_error)},
+        {"target_fps", real_field(&SimParams::target_fps)},
+        {"target_compute_time", real_field(&SimParams::target_compute_time)},
+        {"sim_duration", real_field(&SimParams::sim_duration)},
+        {"seconds_per_particle_eval", real_field(&SimParams::seconds_per_particle_eval)},
+        {"seconds_per_evaluation_fixed", real_field(&SimParams::seconds_per_evaluation_fixed)},
+        {"calibrate_time_error", bool_field(&SimParams::calibrate_time_error)},
+        {"time_calibration_horizon", real_field(&SimParams::time_calibration_horizon)},
         {"balance_fraction", real_field(&SimParams::balance_fraction)},
         {"characteristic_speed", real_field(&SimParams::characteristic_speed)},
         {"error_spatial_coeff", model_field(&ErrorModelParams::spatial_coeff)},
         {"error_spatial_order", model_field(&ErrorModelParams::spatial_order)},
-        {"error_time_coeff", model_field(&ErrorModelParams::time_coeff)},
+        {"error_time_coeff_SYMPLECTIC_EULER", [](SimParams& p, const std::string& v) { return parse_real(v, p.error_model.time[0].coeff); }},
+        {"error_time_order_SYMPLECTIC_EULER", [](SimParams& p, const std::string& v) { return parse_real(v, p.error_model.time[0].order); }},
+        {"error_time_coeff_VERLET", [](SimParams& p, const std::string& v) { return parse_real(v, p.error_model.time[1].coeff); }},
+        {"error_time_order_VERLET", [](SimParams& p, const std::string& v) { return parse_real(v, p.error_model.time[1].order); }},
+        {"error_time_coeff_RK4", [](SimParams& p, const std::string& v) { return parse_real(v, p.error_model.time[2].coeff); }},
+        {"error_time_order_RK4", [](SimParams& p, const std::string& v) { return parse_real(v, p.error_model.time[2].order); }},
         {"error_time_calibrated",
          [](SimParams& p, const std::string& v) { return parse_bool(v, p.error_model.time_calibrated); }},
         {"dampMultiplier", real_field(&SimParams::dampMultiplier)},
@@ -201,6 +224,16 @@ int integrator_order(Integrator it) {
     return it == Integrator::RK4 ? 4 : it == Integrator::VERLET ? 2 : 1;
 }
 int integrator_evaluations(Integrator it) { return integrator_order(it); }  // 1, 2, 4
+
+const char* to_string(BalanceMode m) {
+    switch (m) {
+        case BalanceMode::DIAL: return "DIAL";
+        case BalanceMode::TARGET_ERROR: return "TARGET_ERROR";
+        case BalanceMode::TARGET_FPS: return "TARGET_FPS";
+        case BalanceMode::TARGET_COMPUTE: return "TARGET_COMPUTE";
+    }
+    return "?";
+}
 
 bool set_param(SimParams& p, const std::string& key, const std::string& value, std::string* err) {
     if (trim(key) == "probe") {  // repeatable: each line adds one probe
@@ -278,11 +311,25 @@ std::string dump_params(const SimParams& p) {
       << "surface_tension = " << knob(p.auto_knobs.surface_tension, p.surface_tension) << "\n"
       << "integrator = "
       << (p.auto_knobs.integrator ? "auto" : to_string(p.integrator)) << "\n"
+      << "balance_mode = " << to_string(p.balance_mode) << "\n"
+      << "target_error = " << fmt_real(p.target_error) << "\n"
+      << "target_fps = " << fmt_real(p.target_fps) << "\n"
+      << "target_compute_time = " << fmt_real(p.target_compute_time) << "\n"
+      << "sim_duration = " << fmt_real(p.sim_duration) << "\n"
+      << "seconds_per_particle_eval = " << fmt_real(p.seconds_per_particle_eval) << "\n"
+      << "seconds_per_evaluation_fixed = " << fmt_real(p.seconds_per_evaluation_fixed) << "\n"
+      << "calibrate_time_error = " << (p.calibrate_time_error ? "true" : "false") << "\n"
+      << "time_calibration_horizon = " << fmt_real(p.time_calibration_horizon) << "\n"
       << "balance_fraction = " << fmt_real(p.balance_fraction) << "\n"
       << "characteristic_speed = " << fmt_real(p.characteristic_speed) << "\n"
       << "error_spatial_coeff = " << fmt_real(p.error_model.spatial_coeff) << "\n"
       << "error_spatial_order = " << fmt_real(p.error_model.spatial_order) << "\n"
-      << "error_time_coeff = " << fmt_real(p.error_model.time_coeff) << "\n"
+      << "error_time_coeff_SYMPLECTIC_EULER = " << fmt_real(p.error_model.time[0].coeff) << "\n"
+      << "error_time_order_SYMPLECTIC_EULER = " << fmt_real(p.error_model.time[0].order) << "\n"
+      << "error_time_coeff_VERLET = " << fmt_real(p.error_model.time[1].coeff) << "\n"
+      << "error_time_order_VERLET = " << fmt_real(p.error_model.time[1].order) << "\n"
+      << "error_time_coeff_RK4 = " << fmt_real(p.error_model.time[2].coeff) << "\n"
+      << "error_time_order_RK4 = " << fmt_real(p.error_model.time[2].order) << "\n"
       << "error_time_calibrated = " << (p.error_model.time_calibrated ? "true" : "false") << "\n"
       << "dampMultiplier = " << fmt_real(p.dampMultiplier) << "\n"
       << "xsph_epsilon = " << fmt_real(p.xsph_epsilon) << "\n"

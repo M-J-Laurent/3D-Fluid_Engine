@@ -103,6 +103,20 @@ public:
     const SimParams& params() const { return params_; }
     // Error budget of these settings (see accuracy.hpp).
     const AccuracyBudget& accuracy_budget() const { return accuracy_; }
+    // Runtime knobs that don't touch the particles (tools/calibration):
+    void set_time_integration(Integrator it, real cfl_safety) {
+        params_.integrator = it;
+        params_.auto_knobs.integrator = false;
+        params_.cfl_safety = cfl_safety;
+        params_.auto_knobs.cfl_safety = false;
+    }
+    // New calibration constants: re-balance the auto time knobs (cfl,
+    // integrator) and the budget. Stiffness, density mode and mass don't depend
+    // on the time model, so the particles stay valid.
+    void apply_error_model(const ErrorModelParams& m) {
+        params_.error_model = m;
+        accuracy_ = balance_accuracy(params_, spec_);
+    }
     const FluidSpec& spec() const { return spec_; }
     const KernelSet& kernels() const { return kernels_; }
     real smoothing_radius() const { return spec_.smoothing_radius; }
@@ -132,6 +146,20 @@ public:
     std::vector<Vec3> prev_positions;  // snapshot for render interpolation
     std::vector<Vec3> xsph_velocity_correction;
     NeighborList neighbors;  // neighbor_indices / neighbor_offsets
+    // Stable identity of each particle. Particle data is physically reordered
+    // into spatial-hash order every substep (the packed list), so an INDEX is
+    // only valid until the next step; an ID never changes.
+    std::vector<uint32_t> particle_ids;
+    int index_of_id(uint32_t id) const {
+        return id < index_of_id_.size() ? index_of_id_[id] : -1;
+    }
+    // The packed-list spatial hash of the fluid / boundary particles. Use it for
+    // queries such as "fluid particles inside this collider's box".
+    const SpatialHash& fluid_hash() const { return fluid_hash_; }
+    const SpatialHash& boundary_hash() const { return boundary_hash_; }
+    // Hash + reorder all fluid particle data into cell order (runs at the
+    // start of every simulation_step; public for tests/tools).
+    void sort_particles();
 
     // --- Boundary (wall) particles: static ---
     std::vector<Vec3> boundary_positions;
@@ -200,9 +228,11 @@ private:
     Vec3 lattice_origin() const;
     void lattice_extent(long long n[3]) const;  // max interior index per axis
 
-    NeighborGrid grid_;
-    NeighborGrid boundary_grid_;
-    bool boundary_grid_dirty_ = true;
+    SpatialHash fluid_hash_;
+    SpatialHash boundary_hash_;  // walls are static: built once in build_container_walls
+    std::vector<int32_t> index_of_id_;
+    uint32_t next_id_ = 0;
+    void rebuild_id_index();
     InteractionQueue interaction_queue_;
     InteractionState interact_;
     // Integrator scratch (saved state and stage derivatives).

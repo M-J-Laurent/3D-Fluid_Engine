@@ -36,6 +36,8 @@ enum class WallPressureMode { MIRROR, ADAMI };
 //   RK4:              4th order Runge-Kutta, 4 evaluations per step.
 enum class Integrator { SYMPLECTIC_EULER, VERLET, RK4 };
 
+enum class BalanceMode { DIAL, TARGET_ERROR, TARGET_FPS, TARGET_COMPUTE };
+
 // Which accuracy knobs are derived from the dial (`auto`, the default) rather
 // than set by hand. In a config: "speed_of_sound = auto" or a number (manual).
 struct AutoKnobs {
@@ -51,14 +53,22 @@ struct AutoKnobs {
 // Calibration constants of the error models (see accuracy.hpp). The default
 // spatial model is PROVISIONAL: fitted to one benchmark (hydrostatic column,
 // 2026-12-07, ~13% at spacing/depth = 0.051). Replace with sph_study results.
+// Time-integration error of one integrator: e_time = coeff * (U dt / spacing)^order,
+// the RMS trajectory error over one flow time (L/U) as a fraction of L.
+struct TimeModel {
+    real coeff = 0.5;  // BOUND until measured
+    real order = 1;    // theory until measured (1, 2, 4)
+};
+
 struct ErrorModelParams {
     real spatial_coeff = 2.5;   // e_spatial = C * (spacing / L)^p
     real spatial_order = 1.0;
-    real time_coeff = 0.5;      // e_time = C * (U dt / spacing)^p; BOUND: dt study was below noise
-    // (the order comes from the integrator: 1, 2 or 4)
+    // Indexed by Integrator (SYMPLECTIC_EULER, VERLET, RK4).
+    TimeModel time[3] = {{0.5, 1}, {0.5, 2}, {0.5, 4}};
     // Only a calibrated model may tighten the time step below its stability
     // value. An unproven bound would cost compute for an error never observed.
-    // Set true once sph_study has measured C and p.
+    // Set by calibrate_time_model() (trajectory Richardson on the actual scene)
+    // or by hand after sph_study.
     bool time_calibrated = false;
 };
 
@@ -123,7 +133,24 @@ struct SimParams {
     real interact_force = 80;          // Fluid3D interactData[4], acceleration [m/s^2]
     real interact_radius_mult = 1.5;   // Fluid3D interactData[5]
 
-    // --- Accuracy balancing (see accuracy.hpp) ---
+    // --- Accuracy balancing (see accuracy.hpp, calibration.hpp) ---
+    // DIAL:           you set order_of_inacuracy; auto knobs are balanced around it.
+    // TARGET_ERROR:   reach target_error (fraction, e.g. 0.05) as cheaply as possible.
+    // TARGET_FPS:     best accuracy whose physics keeps up in real time at target_fps
+    //                 (using quality_budget_fraction of each frame).
+    // TARGET_COMPUTE: best accuracy that simulates sim_duration seconds within
+    //                 target_compute_time seconds of wall time (render mode).
+    BalanceMode balance_mode = BalanceMode::DIAL;
+    real target_error = 0.05;
+    real target_fps = 60;
+    real target_compute_time = 3600;  // [s] wall time budget (TARGET_COMPUTE)
+    real sim_duration = 10;           // [s] simulated time the run needs (TARGET_COMPUTE, estimates)
+    real seconds_per_particle_eval = 0;  // machine speed for the cost model; 0 = measure (benchmark)
+    real seconds_per_evaluation_fixed = 0;  // fixed overhead per force evaluation (measured with the above)
+    // Measure the time-integration error on this scene at startup (trajectory
+    // Richardson, see calibration.hpp) so dt/integrator are balanced on data.
+    bool calibrate_time_error = true;
+    real time_calibration_horizon = 0.05;  // [s] simulated per calibration run
     AutoKnobs auto_knobs;
     // Each auto knob's error is kept <= balance_fraction * the spatial error.
     real balance_fraction = 0.25;
@@ -142,6 +169,7 @@ struct SimParams {
 };
 
 const char* to_string(Integrator it);
+const char* to_string(BalanceMode m);
 int integrator_order(Integrator it);        // 1, 2, 4
 int integrator_evaluations(Integrator it);  // force evaluations per step: 1, 2, 4
 

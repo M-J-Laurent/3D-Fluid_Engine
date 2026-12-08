@@ -32,7 +32,8 @@ struct InteractionState {
     bool attract = true;           // interactData[1]
     Vec3 target{};                 // interactData[3]
     real attract_repulse_distance = 0;
-    int selectedParticleIDX = -1;
+    int selectedParticleIDX = -1;   // current index (remapped after every particle sort)
+    long long selected_id = -1;     // stable particle id of the selection
 };
 
 class InteractionQueue {

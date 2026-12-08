@@ -2,12 +2,14 @@
 # the static library (CLI, tests, HPC) and by the Godot extension DLL.
 add_library(sph_core_obj OBJECT
   src/accuracy.cpp
+  src/calibration.cpp
   src/fluid_spec.cpp
   src/interaction.cpp
   src/io.cpp
   src/neighbors.cpp
   src/params.cpp
   src/probes.cpp
+  src/spatial_hash.cpp
   src/solver.cpp
 )
 target_include_directories(sph_core_obj PUBLIC include)
@@ -52,10 +54,11 @@ if(SPH_BUILD_TESTS)
   foreach(t
       kernel_poly6_normalized kernel_spiky_gradient kernel_viscosity_laplacian
       fluid_spec_matches_godot accuracy_dial_continuous accuracy_auto_knobs accuracy_budget_balanced
-      integrators_agree_and_converge surface_tension_laplace
+      integrators_agree_and_converge surface_tension_laplace time_error_measurement planner_meets_goals
       lattice_fill_whole_particles rest_density_calibrated
       viscosity_matches_formula hydrostatic_pressure
-      neighbors_match_bruteforce isolated_particle_density
+      neighbors_match_bruteforce spatial_hash_unbounded_and_collisions spatial_hash_aabb_query
+      particle_sort_keeps_identity isolated_particle_density
       density_uses_per_particle_mass velocity_clamped_by_magnitude
       interaction_queue_coalesces_updates attract_pulls_toward_target params_roundtrip
       probe_spec_roundtrip running_stat point_probe_interpolation probe_sampling_rate_and_reference

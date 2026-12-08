@@ -87,6 +87,24 @@ The other accuracy knobs all default to `auto`. The dial picks each one so its e
 
 `wall_pressure` is `ADAMI` (default, measured best) or `MIRROR`.
 
+**Goal modes** (`balance_mode`) decide the dial for you:
+
+| mode | what it does |
+|---|---|
+| `DIAL` | you set `order_of_inacuracy` |
+| `TARGET_ERROR` | cheapest settings reaching `target_error` |
+| `TARGET_FPS` | most accurate settings that run in real time at `target_fps` on this machine |
+| `TARGET_COMPUTE` | most accurate run of `sim_duration` s within `target_compute_time` s |
+
+At startup the engine benchmarks the machine and measures the time-step error on a small copy of the scene
+(`calibrate_time_error`). It then plans greedily: each step takes the knob change with the most error
+reduction per unit of compute. `sph_run` prints the plan and the estimated compute time:
+
+```sh
+build/release/core/sph_run --config configs/dam_break.cfg --set balance_mode=TARGET_ERROR --set target_error=0.15 --accuracy
+build/release/core/sph_run --config configs/dam_break.cfg --set balance_mode=TARGET_COMPUTE --set target_compute_time=600 --set sim_duration=10
+```
+
 ```sh
 build/release/core/sph_run --config configs/default.cfg --accuracy                           # error budget
 build/release/core/sph_run --config configs/default.cfg --set order_of_inacuracy=25 --accuracy

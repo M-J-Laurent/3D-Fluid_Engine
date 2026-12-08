@@ -55,6 +55,7 @@ if(SPH_BUILD_TESTS)
       kernel_poly6_normalized kernel_spiky_gradient kernel_viscosity_laplacian
       fluid_spec_matches_godot accuracy_dial_continuous accuracy_auto_knobs accuracy_budget_balanced
       integrators_agree_and_converge surface_tension_laplace wall_backstop_idle integrator_orders time_error_measurement planner_meets_goals
+      variable_h_neighbors split_merge_conservation
       lattice_fill_whole_particles rest_density_calibrated
       viscosity_matches_formula hydrostatic_pressure
       neighbors_match_bruteforce spatial_hash_unbounded_and_collisions spatial_hash_aabb_query

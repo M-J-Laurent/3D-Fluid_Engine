@@ -214,6 +214,21 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
         b.sources.push_back(e);
     }
 
+    // 6b. Kernel-gradient consistency.
+    {
+        if (p.auto_knobs.kernel_correction) p.kernel_correction = true;
+        ErrorSource e;
+        e.name = "kernel gradient consistency";
+        e.knob = "kernel_correction";
+        e.setting = p.kernel_correction ? "on (Bonet-Lok, fades out at free surfaces)" : "off";
+        e.automatic = p.auto_knobs.kernel_correction;
+        e.estimate = p.kernel_correction ? -1 : 0.06;
+        e.basis = p.kernel_correction ? ErrorBasis::UNQUANTIFIED : ErrorBasis::PROVISIONAL;
+        e.note = p.kernel_correction ? "pressure gradient exact for linear fields inside the fluid"
+                                     : "measured: Spiky gradient ~6% short on a lattice (+3.4% over-pressure at 1 m)";
+        b.sources.push_back(e);
+    }
+
     // 7. Surface tension: matters when the Weber number We = rho U^2 L / sigma
     //    is small. Leaving it out costs ~1/We. Auto turns the CSF model on only
     //    when that exceeds the balanced share of the spatial error.
@@ -256,15 +271,25 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
         b.sources.push_back(e);
     }
 
-    // Known error sources with no knob yet. Listed so the budget never looks
-    // better than it is.
+    // 9. Adaptive resolution: finer particles where wanted; the resolution
+    //    interfaces have their own error (see note).
     {
         ErrorSource e;
-        e.controlled = false;
+        e.name = "adaptive resolution";
+        e.knob = "max_refine_level + refine regions / refine_activity";
+        if (p.max_refine_level > 0) {
+            e.setting = "up to level " + std::to_string(p.max_refine_level) + fmt(" (finest spacing %.3g m)", s / (1 << p.max_refine_level)) +
+                        ", " + std::to_string(p.refine_regions.size()) + " region(s)" +
+                        (p.refine_activity > 0 ? fmt(", activity split > %.3g", p.refine_activity) : std::string());
+            e.note = "EXPERIMENTAL. Spatial error above is for the BASE particles. Measured: resolution interfaces "
+                     "drive a slow circulation in still water (pressure in a refined block -9%); fix pending: "
+                     "particle shifting + consistent interface gradient";
+        } else {
+            e.setting = "off (uniform particles)";
+            e.note = "large domains pay full resolution everywhere";
+        }
         e.estimate = -1;
         e.basis = ErrorBasis::UNQUANTIFIED;
-        e.name = "uniform resolution (no adaptive particles)";
-        e.note = "all particles the same size; large domains pay full resolution everywhere";
         b.sources.push_back(e);
     }
 
@@ -292,7 +317,7 @@ std::string AccuracyBudget::report() const {
                   "  estimated total vs reality: >= %.3g%% (quantified sources only; provisional until calibrated)\n",
                   100 * total_estimate);
     o += line;
-    o += "  planned knobs: adaptive particle resolution\n";
+    o += "  all planned error-changing knobs exist; next: the calibration study\n";
     return o;
 }
 

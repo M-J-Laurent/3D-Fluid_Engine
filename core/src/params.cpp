@@ -122,6 +122,13 @@ const std::map<std::string, Setter>& setters() {
          auto_real_field(&SimParams::artificial_viscosity, &AutoKnobs::artificial_viscosity)},
         {"delta_sph", auto_real_field(&SimParams::delta_sph, &AutoKnobs::delta_sph)},
         {"surface_tension", auto_real_field(&SimParams::surface_tension, &AutoKnobs::surface_tension)},
+        {"kernel_correction",
+         [](SimParams& p, const std::string& v) {
+             if (trim(v) == "auto") { p.auto_knobs.kernel_correction = true; return true; }
+             if (!parse_bool(v, p.kernel_correction)) return false;
+             p.auto_knobs.kernel_correction = false;
+             return true;
+         }},
         {"density_mode",
          [](SimParams& p, const std::string& v) {
              const std::string t = trim(v);
@@ -168,6 +175,9 @@ const std::map<std::string, Setter>& setters() {
         {"seconds_per_evaluation_fixed", real_field(&SimParams::seconds_per_evaluation_fixed)},
         {"calibrate_time_error", bool_field(&SimParams::calibrate_time_error)},
         {"time_calibration_horizon", real_field(&SimParams::time_calibration_horizon)},
+        {"max_refine_level", int_field(&SimParams::max_refine_level)},
+        {"refine_activity", real_field(&SimParams::refine_activity)},
+        {"coarsen_activity", real_field(&SimParams::coarsen_activity)},
         {"balance_fraction", real_field(&SimParams::balance_fraction)},
         {"characteristic_speed", real_field(&SimParams::characteristic_speed)},
         {"error_spatial_coeff", model_field(&ErrorModelParams::spatial_coeff)},
@@ -247,6 +257,32 @@ bool set_param(SimParams& p, const std::string& key, const std::string& value, s
         p.probes.push_back(spec);
         return true;
     }
+    if (trim(key) == "refine") {  // repeatable: "x0 y0 z0 x1 y1 z1 level=N"
+        std::string t = value;
+        for (char& ch : t)
+            if (ch == ',') ch = ' ';
+        std::istringstream in(t);
+        std::vector<std::string> tok;
+        for (std::string w; in >> w;) tok.push_back(w);
+        RefinementRegion r;
+        real c[6];
+        bool ok = tok.size() >= 6;
+        for (int k = 0; ok && k < 6; ++k) ok = parse_real(tok[k], c[k]);
+        for (size_t k = 6; ok && k < tok.size(); ++k) {
+            long long lv;
+            ok = tok[k].rfind("level=", 0) == 0 && parse_int(tok[k].substr(6), lv) && lv >= 1 && lv <= kMaxRefineLevel;
+            if (ok) r.level = static_cast<int>(lv);
+        }
+        if (!ok) {
+            if (err) *err = "refine expects 'x0 y0 z0 x1 y1 z1 [level=1..3]', got '" + trim(value) + "'";
+            return false;
+        }
+        r.lo = {std::min(c[0], c[3]), std::min(c[1], c[4]), std::min(c[2], c[5])};
+        r.hi = {std::max(c[0], c[3]), std::max(c[1], c[4]), std::max(c[2], c[5])};
+        p.refine_regions.push_back(r);
+        p.max_refine_level = std::max(p.max_refine_level, r.level);
+        return true;
+    }
     const auto& table = setters();
     auto it = table.find(trim(key));
     if (it == table.end()) {
@@ -309,6 +345,8 @@ std::string dump_params(const SimParams& p) {
       << "delta_sph = " << knob(p.auto_knobs.delta_sph, p.delta_sph) << "\n"
       << "wall_pressure = " << (p.wall_pressure == WallPressureMode::ADAMI ? "ADAMI" : "MIRROR") << "\n"
       << "surface_tension = " << knob(p.auto_knobs.surface_tension, p.surface_tension) << "\n"
+      << "kernel_correction = "
+      << (p.auto_knobs.kernel_correction ? "auto" : (p.kernel_correction ? "true" : "false")) << "\n"
       << "integrator = "
       << (p.auto_knobs.integrator ? "auto" : to_string(p.integrator)) << "\n"
       << "balance_mode = " << to_string(p.balance_mode) << "\n"
@@ -345,6 +383,12 @@ std::string dump_params(const SimParams& p) {
       << "interact_radius_mult = " << fmt_real(p.interact_radius_mult) << "\n"
       << "seed = " << p.seed << "\n"
       << "debug = " << (p.debug ? "true" : "false") << "\n";
+    o << "max_refine_level = " << p.max_refine_level << "\n"
+      << "refine_activity = " << fmt_real(p.refine_activity) << "\n"
+      << "coarsen_activity = " << fmt_real(p.coarsen_activity) << "\n";
+    for (const auto& r : p.refine_regions)
+        o << "refine = " << fmt_real(r.lo.x) << " " << fmt_real(r.lo.y) << " " << fmt_real(r.lo.z) << " "
+          << fmt_real(r.hi.x) << " " << fmt_real(r.hi.y) << " " << fmt_real(r.hi.z) << " level=" << r.level << "\n";
     for (const auto& pr : p.probes) o << "probe = " << format_probe_spec(pr) << "\n";
     return o.str();
 }

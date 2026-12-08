@@ -749,6 +749,108 @@ void test_integrator_orders() {
     CHECK(rk > 2.5 && rk > ve + 0.5);
 }
 
+void test_variable_h_neighbors() {
+    // j is a neighbour of i iff r < (h_i + h_j)/2: exact and symmetric.
+    std::mt19937_64 rng(11);
+    std::uniform_real_distribution<double> U(-2, 2);
+    std::uniform_int_distribution<int> L(0, 2);
+    const double h0 = 0.4;
+    std::vector<Vec3> pts(1200);
+    std::vector<double> h(pts.size());
+    for (size_t i = 0; i < pts.size(); ++i) {
+        pts[i] = {U(rng), U(rng), U(rng)};
+        h[i] = h0 / (1 << L(rng));
+    }
+    SpatialHash hash;
+    hash.build(pts, h0);
+    NeighborList nl;
+    build_neighbor_lists_variable(hash, pts, h, h0, nl);
+    std::set<std::pair<int, int>> pairs;
+    for (size_t i = 0; i < pts.size(); ++i) {
+        std::vector<int> got(nl.neighbor_indices.begin() + nl.neighbor_offsets[i],
+                             nl.neighbor_indices.begin() + nl.neighbor_offsets[i + 1]);
+        std::vector<int> want;
+        for (size_t j = 0; j < pts.size(); ++j) {
+            const double hij = 0.5 * (h[i] + h[j]);
+            if (j != i && distance_squared(pts[i], pts[j]) < hij * hij) want.push_back(static_cast<int>(j));
+        }
+        std::sort(got.begin(), got.end());
+        if (got != want) {
+            std::printf("  mismatch at %zu\n", i);
+            ++g_failures;
+            return;
+        }
+        for (int j : got) pairs.insert({static_cast<int>(i), j});
+    }
+    for (const auto& [i, j] : pairs) CHECK(pairs.count({j, i}) == 1);  // symmetric
+}
+
+void test_split_merge_conservation() {
+    // Splitting and merging must conserve mass and momentum exactly; splitting
+    // also conserves the centroid and kinetic energy.
+    SimParams p;
+    p.max_refine_level = 2;
+    Solver s(p);
+    s.generate_water();
+    for (int i = 0; i < s.num_of_particles(); ++i) s.velocities[i] = {0.1 * (i % 7), -0.05 * (i % 3), 0.02 * (i % 5)};
+    auto totals = [&](double& m, Vec3& mom, Vec3& mx, double& ke) {
+        m = 0; mom = {}; mx = {}; ke = 0;
+        for (int i = 0; i < s.num_of_particles(); ++i) {
+            m += s.masses[i];
+            mom += s.velocities[i] * s.masses[i];
+            mx += s.positions[i] * s.masses[i];
+            ke += 0.5 * s.masses[i] * s.velocities[i].length_squared();
+        }
+    };
+    double m0, ke0, m1, ke1;
+    Vec3 p0, x0, p1, x1;
+    totals(m0, p0, x0, ke0);
+    const int n0 = s.num_of_particles();
+    for (int i = 0; i < 40; ++i) s.split_particle(i);
+    totals(m1, p1, x1, ke1);
+    CHECK(s.num_of_particles() == n0 + 40 * 7);
+    CHECK_NEAR(m1, m0, 1e-9 * m0);
+    CHECK_NEAR((p1 - p0).length(), 0.0, 1e-9 * (1 + p0.length()));
+    CHECK_NEAR((x1 - x0).length(), 0.0, 1e-9 * (1 + x0.length()));
+    CHECK_NEAR(ke1, ke0, 1e-9 * ke0);
+    // ids stay unique
+    std::set<uint32_t> ids(s.particle_ids.begin(), s.particle_ids.end());
+    CHECK(ids.size() == static_cast<size_t>(s.num_of_particles()));
+    // Merge everything back: a refinement step with no regions and activity
+    // off would keep levels, so drive merging through a region-free activity
+    // setting that marks every fine particle calm.
+    SimParams q = p;
+    q.refine_activity = 1e9;      // never refine
+    q.coarsen_activity = 1e9;     // always calm -> coarsen
+    Solver t(q);
+    t.generate_water();
+    for (int i = 0; i < t.num_of_particles(); ++i) t.velocities[i] = s.velocities[i % s.num_of_particles()];
+    for (int i = 0; i < 40; ++i) t.split_particle(i);
+    double mt0, ket0;
+    Vec3 pt0, xt0;
+    {
+        double& m = mt0; Vec3& mom = pt0; Vec3& mx = xt0; double& ke = ket0;
+        m = 0; mom = {}; mx = {}; ke = 0;
+        for (int i = 0; i < t.num_of_particles(); ++i) {
+            m += t.masses[i]; mom += t.velocities[i] * t.masses[i]; ke += 0.5 * t.masses[i] * t.velocities[i].length_squared();
+        }
+    }
+    t.evaluate();  // activity is computed here
+    t.apply_refinement(1e-4);
+    double mt1 = 0, ket1 = 0;
+    Vec3 pt1{};
+    for (int i = 0; i < t.num_of_particles(); ++i) {
+        mt1 += t.masses[i]; pt1 += t.velocities[i] * t.masses[i]; ket1 += 0.5 * t.masses[i] * t.velocities[i].length_squared();
+    }
+    std::printf("  split 40 -> %d particles; merges %lld, KE lost %.3g J of %.3g J\n", s.num_of_particles(),
+                t.total_merges, t.merge_kinetic_energy_loss, ket0);
+    CHECK(t.total_merges > 0);
+    CHECK_NEAR(mt1, mt0, 1e-9 * mt0);
+    CHECK_NEAR((pt1 - pt0).length(), 0.0, 1e-9 * (1 + pt0.length()));
+    CHECK(ket1 <= ket0 * (1 + 1e-12));  // merging can only remove kinetic energy
+    CHECK_NEAR(ket0 - ket1, t.merge_kinetic_energy_loss, 1e-9 * (1 + ket0));
+}
+
 void test_time_error_measurement() {
     // Trajectory Richardson on a moving scene: symplectic Euler must show
     // first order, and higher-order integrators a smaller error.
@@ -827,6 +929,8 @@ const TestCase kTests[] = {
     {"surface_tension_laplace", test_surface_tension_laplace},
     {"wall_backstop_idle", test_wall_backstop_idle},
     {"integrator_orders", test_integrator_orders},
+    {"variable_h_neighbors", test_variable_h_neighbors},
+    {"split_merge_conservation", test_split_merge_conservation},
     {"time_error_measurement", test_time_error_measurement},
     {"planner_meets_goals", test_planner_meets_goals},
     {"lattice_fill_whole_particles", test_lattice_fill_whole_particles},

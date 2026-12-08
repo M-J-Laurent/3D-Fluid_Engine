@@ -150,6 +150,26 @@ public:
     // into spatial-hash order every substep (the packed list), so an INDEX is
     // only valid until the next step; an ID never changes.
     std::vector<uint32_t> particle_ids;
+    // Adaptive resolution: refinement level per particle (0 = base size; each
+    // level halves the spacing and h, divides the mass by 8) and its h.
+    std::vector<uint8_t> levels;
+    std::vector<real> smoothing_lengths;
+    real smoothing_length_of_level(int k) const { return spec_.smoothing_radius / (1 << k); }
+    // Target h of particle i: its level's h, blended toward the base h within
+    // one base h of a refinement region's edge (smooth in space).
+    real target_smoothing_length(int i) const;
+    real spacing_of_level(int k) const { return spec_.particle_spacing / (1 << k); }
+    // Finest h among the particles (sets the CFL time step).
+    real min_smoothing_length() const;
+    // Split/merge + smoothing-length relaxation (start of each step when
+    // max_refine_level > 0). dt sets how far h relaxes toward its target.
+    void apply_refinement(real dt);
+    // Split one particle into 8 / merge 8 into 1 (public for tests).
+    void split_particle(int i);
+    long long total_splits = 0, total_merges = 0;
+    real merge_kinetic_energy_loss = 0;  // [J] KE removed by merging (momentum is conserved, KE can't be)
+    // Velocity-gradient activity |grad v| h / U per particle, from the last evaluate().
+    const std::vector<real>& activity() const { return activity_; }
     int index_of_id(uint32_t id) const {
         return id < index_of_id_.size() ? index_of_id_[id] : -1;
     }
@@ -209,6 +229,9 @@ public:
     void add_body_acceleration();     // gravity
     void attract_repulse_particles();  // interaction force field (adds acceleration)
     void compute_density_rates();     // continuity + delta-SPH
+    void compute_kernel_correction();  // L_i matrices (Bonet & Lok); identity when off
+    // Per-particle correction matrix from the last evaluate() (identity = none).
+    const std::vector<Mat3>& kernel_correction() const { return kernel_correction_; }
     void compute_xsph();
     void clamp_velocities();
 
@@ -244,6 +267,21 @@ private:
     std::vector<Vec3> x0_, v0_, kx_, kv_;
     std::vector<real> rho0_, krho_;
     std::vector<Vec3> surface_normals_;  // CSF colour gradient
+    std::vector<Mat3> kernel_correction_;
+    std::vector<real> activity_;
+    std::vector<char> merge_wanted_;
+    std::vector<real> boundary_h_;  // smoothing length per wall particle (base level)
+    // Pair kernel with the symmetric h_ij = (h_i + h_j) / 2 (built on the fly:
+    // a few multiplications). Without adaptive resolution every h is the base h.
+    KernelSet K(int i, int j) const {
+        return adaptive_ ? KernelSet(0.5 * (smoothing_lengths[i] + smoothing_lengths[j])) : kernels_;
+    }
+    KernelSet KW(int i) const {  // fluid i - wall particle (walls stay at the base h)
+        return adaptive_ ? KernelSet(0.5 * (smoothing_lengths[i] + spec_.smoothing_radius)) : kernels_;
+    }
+    bool adaptive_ = false;
+    void merge_particles();
+    void compute_activity();
     uint64_t rng_state_;
     real particle_mass_ = 0;
     real tait_B_ = 0;

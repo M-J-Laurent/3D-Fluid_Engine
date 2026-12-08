@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <tuple>
 
 namespace sph {
 
@@ -63,6 +64,14 @@ Solver::Solver(const SimParams& params)
                          ? params_.target_density / lattice_sum
                          : params_.target_density * spec_.inacurate_CubicMeter_per_molecule;
     tait_B_ = params_.target_density * params_.speed_of_sound * params_.speed_of_sound / params_.tait_gamma;
+    params_.max_refine_level = std::clamp(params_.max_refine_level, 0, kMaxRefineLevel);
+    adaptive_ = params_.max_refine_level > 0;
+}
+
+real Solver::min_smoothing_length() const {
+    real h = spec_.smoothing_radius;
+    for (real hi : smoothing_lengths) h = std::min(h, hi);
+    return h;
 }
 
 real Solver::pressure_from_density(real density) const {
@@ -91,6 +100,8 @@ void Solver::resize_state(size_t n) {
     density_rates.resize(n);
     surface_normals_.resize(n);
     particle_ids.resize(n);
+    levels.resize(n, 0);
+    smoothing_lengths.resize(n, spec_.smoothing_radius);
 }
 
 void Solver::clear_particles() {
@@ -109,6 +120,8 @@ int Solver::add_particle(const Vec3& position, const Vec3& velocity, real mass) 
     prev_positions[i] = position;
     velocities[i] = velocity;
     masses[i] = mass;
+    levels[i] = 0;
+    smoothing_lengths[i] = spec_.smoothing_radius;
     densities[i] = params_.target_density;  // a sensible start for CONTINUITY; SUMMATION recomputes it
     pressures[i] = 0;
     xsph_velocity_correction[i] = {};
@@ -141,6 +154,9 @@ void Solver::sort_particles() {
     std::vector<Vec3> sv;
     std::vector<real> sr;
     std::vector<uint32_t> su;
+    std::vector<uint8_t> sl;
+    permute(levels, order, sl);
+    permute(smoothing_lengths, order, sr);
     permute(positions, order, sv);
     permute(velocities, order, sv);
     permute(prev_positions, order, sv);
@@ -211,6 +227,7 @@ void Solver::build_container_walls(int layers) {
     boundary_hash_.adopt_sorted_order();
     boundary_pressures.assign(boundary_positions.size(), 0);
     boundary_densities.assign(boundary_positions.size(), params_.target_density);
+    boundary_h_.assign(boundary_positions.size(), spec_.smoothing_radius);  // walls stay at the base level
 }
 
 void Solver::generate_water() {
@@ -275,6 +292,7 @@ void Solver::generate_water() {
 
 void Solver::simulation_step(real dt) {
     process_interaction_queue();
+    if (adaptive_) apply_refinement(dt);  // split/merge between steps, never mid-integrator
     sort_particles();  // packed list: reorder by cell once per substep (never mid-integrator)
     switch (params_.integrator) {
         case Integrator::SYMPLECTIC_EULER: step_symplectic_euler(dt); break;
@@ -291,6 +309,8 @@ void Solver::evaluate() {
     if (params_.density_mode == DensityMode::SUMMATION) compute_densities();
     else compute_pressures();
     compute_wall_pressures();
+    compute_kernel_correction();
+    if (params_.max_refine_level > 0 && params_.refine_activity > 0) compute_activity();
     clear_derivatives();
     add_pressure_acceleration();
     add_viscous_acceleration();
@@ -432,15 +452,22 @@ void Solver::finish_step() {
 void Solver::rebuild_neighbors() {
     // Re-hash at the current positions (no reorder: integrators hold per-index
     // stage data mid-step). Cheap: O(N) counting sort.
-    fluid_hash_.build(positions, spec_.smoothing_radius);
-    build_neighbor_lists(fluid_hash_, positions, spec_.smoothing_radius, neighbors);
+    // Cell size = the base (largest) h, so every pair with r < h_ij is found.
+    const real h0 = spec_.smoothing_radius;
+    const bool adaptive = params_.max_refine_level > 0;
+    fluid_hash_.build(positions, h0);
+    if (adaptive) build_neighbor_lists_variable(fluid_hash_, positions, smoothing_lengths, h0, neighbors);
+    else build_neighbor_lists(fluid_hash_, positions, h0, neighbors);
     if (boundary_positions.empty()) {
         boundary_neighbors.neighbor_indices.clear();
         boundary_neighbors.neighbor_offsets.assign(positions.size() + 1, 0);
         return;
     }
-    build_cross_neighbor_lists(boundary_hash_, boundary_positions, positions, spec_.smoothing_radius,
-                               boundary_neighbors);
+    if (adaptive)
+        build_cross_neighbor_lists_variable(boundary_hash_, boundary_positions, boundary_h_, h0, positions,
+                                            smoothing_lengths, boundary_neighbors);
+    else
+        build_cross_neighbor_lists(boundary_hash_, boundary_positions, positions, h0, boundary_neighbors);
 }
 
 void Solver::compute_densities() {
@@ -449,22 +476,21 @@ void Solver::compute_densities() {
     const auto& off = neighbors.neighbor_offsets;
     const auto& bidx = boundary_neighbors.neighbor_indices;
     const auto& boff = boundary_neighbors.neighbor_offsets;
-    const real w0 = kernels_.poly6(0);
     real sum = 0;
 
 #pragma omp parallel for schedule(static) reduction(+ : sum)
     for (int i = 0; i < n; ++i) {
         // Own contribution included: an isolated particle must not hit ~0 density.
-        real rho = masses[i] * w0;
+        real rho = masses[i] * K(i, i).poly6(0);
         const Vec3 pi = positions[i];
         for (int k = off[i]; k < off[i + 1]; ++k) {
             int j = idx[k];
-            rho += masses[j] * kernels_.poly6(distance(pi, positions[j]));
+            rho += masses[j] * K(i, j).poly6(distance(pi, positions[j]));
         }
         if (boff.size() == static_cast<size_t>(n) + 1)
             for (int k = boff[i]; k < boff[i + 1]; ++k) {
                 int b = bidx[k];
-                rho += boundary_masses[b] * kernels_.poly6(distance(pi, boundary_positions[b]));
+                rho += boundary_masses[b] * KW(i).poly6(distance(pi, boundary_positions[b]));
             }
         densities[i] = rho;
         pressures[i] = pressure_from_density(rho);
@@ -498,7 +524,12 @@ void Solver::compute_wall_pressures() {
     // Adami et al. (2012): Shepard-extrapolate the fluid pressure onto each wall
     // particle, plus the hydrostatic part the fluid would have at the wall:
     //   p_w = ( sum_f p_f W_wf + g . sum_f rho_f (x_w - x_f) W_wf ) / sum_f W_wf
-    build_cross_neighbor_lists(fluid_hash_, positions, boundary_positions, spec_.smoothing_radius, wall_fluid_neighbors);
+    if (params_.max_refine_level > 0)
+        build_cross_neighbor_lists_variable(fluid_hash_, positions, smoothing_lengths, spec_.smoothing_radius,
+                                            boundary_positions, boundary_h_, wall_fluid_neighbors);
+    else
+        build_cross_neighbor_lists(fluid_hash_, positions, boundary_positions, spec_.smoothing_radius,
+                                   wall_fluid_neighbors);
     const auto& idx = wall_fluid_neighbors.neighbor_indices;
     const auto& off = wall_fluid_neighbors.neighbor_offsets;
     const Vec3 g{0, -params_.gravConstant, 0};
@@ -511,7 +542,7 @@ void Solver::compute_wall_pressures() {
         const Vec3 xb = boundary_positions[b];
         for (int k = off[b]; k < off[b + 1]; ++k) {
             const int f = idx[k];
-            const real w = kernels_.poly6(distance(xb, positions[f]));
+            const real w = KW(f).poly6(distance(xb, positions[f]));
             sw += w;
             sp += pressures[f] * w;
             srx += (xb - positions[f]) * (densities[f] * w);
@@ -538,6 +569,7 @@ void Solver::add_pressure_acceleration() {
     const real density_floor = params_.target_density * 0.1;
     const uint64_t step = step_count;
     const bool adami = params_.wall_pressure == WallPressureMode::ADAMI;
+    const bool corrected = params_.kernel_correction && kernel_correction_.size() == static_cast<size_t>(n);
 
     // Symmetric, momentum-conserving SPH pressure acceleration (Monaghan 1992):
     //   a_i = -sum_j m_j (p_i/rho_i^2 + p_j/rho_j^2) grad_i W   [m/s^2]
@@ -560,7 +592,16 @@ void Solver::add_pressure_acceleration() {
             const real d_safe = std::max(d, h * 0.01);
             const Vec3 direction = d > 0.0001 ? diff / d : coincident_direction(i, j, step);
             const real dj = std::max(densities[j], density_floor);
-            acc += direction * (masses[j] * (term_i + pressures[j] / (dj * dj)) * kernels_.spiky_grad(d_safe));
+            // NOTE (adaptive resolution, measured 2026-12-07): this symmetric form is
+            // not zeroth-order consistent where particle sizes change, so a uniform
+            // background pressure drives a slow circulation at refinement interfaces
+            // in still water. The consistent difference form removes that but
+            // clumps without particle shifting (blew up in 50 steps). Next step:
+            // particle shifting (Lind et al. 2012 / delta+-SPH), then the difference
+            // form at interfaces.
+            const Vec3 g = direction * (masses[j] * (term_i + pressures[j] / (dj * dj)) * K(i, j).spiky_grad(d_safe));
+            // Corrected gradient 1/2 (L_i + L_j) grad W: antisymmetric in i,j, so momentum stays conserved.
+            acc += corrected ? (kernel_correction_[i] + kernel_correction_[j]) * 0.5 * g : g;
         }
         if (boff.size() == static_cast<size_t>(n) + 1)
             for (int kk = boff[i]; kk < boff[i + 1]; ++kk) {
@@ -575,7 +616,8 @@ void Solver::add_pressure_acceleration() {
                     const real db = std::max(boundary_densities[b], density_floor);
                     term_b = boundary_pressures[b] / (db * db);
                 }
-                acc += direction * (boundary_masses[b] * (term_i + term_b) * kernels_.spiky_grad(d_safe));
+                const Vec3 g = direction * (boundary_masses[b] * (term_i + term_b) * KW(i).spiky_grad(d_safe));
+                acc += corrected ? kernel_correction_[i] * g : g;
             }
         accelerations[i] += acc;
     }
@@ -599,13 +641,13 @@ void Solver::add_viscous_acceleration() {
     // weakly-compressible SPH stable. It is not water's viscosity.
     const real alpha = params_.artificial_viscosity;
     const real c = params_.speed_of_sound;
-    const real h = spec_.smoothing_radius;
-    auto monaghan = [&](const Vec3& xij, const Vec3& vij, real r, real m_j, real rho_avg) -> Vec3 {
+    auto monaghan = [&](const KernelSet& k, const Vec3& xij, const Vec3& vij, real r, real m_j, real rho_avg) -> Vec3 {
         const real vx = vij.dot(xij);
         if (vx >= 0 || r <= 0) return {};
+        const real h = k.h;  // h_ij
         const real mu_ij = h * vx / (r * r + 0.01 * h * h);
         const real Pi = -alpha * c * mu_ij / rho_avg;
-        return xij * (-m_j * Pi * kernels_.spiky_grad(r) / r);  // -m_j Pi grad_i W
+        return xij * (-m_j * Pi * k.spiky_grad(r) / r);  // -m_j Pi grad_i W
     };
     const bool walls = boff.size() == static_cast<size_t>(n) + 1;
 
@@ -621,16 +663,16 @@ void Solver::add_viscous_acceleration() {
             const real dj = std::max(densities[j], density_floor);
             const Vec3 xij = pi - positions[j];
             const real r = xij.length();
-            force += (velocities[j] - vi) * (masses[j] / dj * kernels_.visc_laplacian(r));
-            if (alpha > 0) art_accel += monaghan(xij, vi - velocities[j], r, masses[j], 0.5 * (di + dj));
+            force += (velocities[j] - vi) * (masses[j] / dj * K(i, j).visc_laplacian(r));
+            if (alpha > 0) art_accel += monaghan(K(i, j), xij, vi - velocities[j], r, masses[j], 0.5 * (di + dj));
         }
         if (walls)
             for (int k = boff[i]; k < boff[i + 1]; ++k) {  // no-slip walls: wall velocity 0
                 const int b = bidx[k];
                 const Vec3 xib = pi - boundary_positions[b];
                 const real r = xib.length();
-                force -= vi * (boundary_masses[b] / di * kernels_.visc_laplacian(r));
-                if (alpha > 0) art_accel += monaghan(xib, vi, r, boundary_masses[b], di);
+                force -= vi * (boundary_masses[b] / di * KW(i).visc_laplacian(r));
+                if (alpha > 0) art_accel += monaghan(KW(i), xib, vi, r, boundary_masses[b], di);
             }
         accelerations[i] += force * (mu / di) + art_accel;
     }
@@ -659,11 +701,9 @@ void Solver::add_surface_tension_acceleration() {
     const auto& boff = boundary_neighbors.neighbor_offsets;
     const bool walls = boff.size() == static_cast<size_t>(n) + 1;
     const real density_floor = params_.target_density * 0.1;
-    const real h = spec_.smoothing_radius;
-    const real threshold = 0.1 / h;  // |grad c| below this = interior (no surface)
-    const real w0 = kernels_.poly6(0);
+    // |grad c| below 0.1 / h_i = interior (no surface)
 
-    auto grad_w = [&](const Vec3& xij, real r) { return r > 0 ? xij * (kernels_.spiky_grad(r) / r) : Vec3{}; };
+    auto grad_w = [](const KernelSet& k, const Vec3& xij, real r) { return r > 0 ? xij * (k.spiky_grad(r) / r) : Vec3{}; };
 
 #pragma omp parallel for schedule(static)
     for (int i = 0; i < n; ++i) {
@@ -671,13 +711,13 @@ void Solver::add_surface_tension_acceleration() {
         for (int k = off[i]; k < off[i + 1]; ++k) {
             const int j = idx[k];
             const Vec3 xij = positions[i] - positions[j];
-            g += grad_w(xij, xij.length()) * (masses[j] / std::max(densities[j], density_floor));
+            g += grad_w(K(i, j), xij, xij.length()) * (masses[j] / std::max(densities[j], density_floor));
         }
         if (walls)
             for (int k = boff[i]; k < boff[i + 1]; ++k) {
                 const int b = bidx[k];
                 const Vec3 xib = positions[i] - boundary_positions[b];
-                g += grad_w(xib, xib.length()) * (boundary_masses[b] / params_.target_density);
+                g += grad_w(KW(i), xib, xib.length()) * (boundary_masses[b] / params_.target_density);
             }
         surface_normals_[i] = g;
     }
@@ -685,20 +725,20 @@ void Solver::add_surface_tension_acceleration() {
     for (int i = 0; i < n; ++i) {
         const Vec3 ni = surface_normals_[i];
         const real li = ni.length();
-        if (li < threshold) continue;
+        if (li < 0.1 / smoothing_lengths[i]) continue;
         const Vec3 hat_i = ni / li;
         real div = 0;
-        real norm = masses[i] / std::max(densities[i], density_floor) * w0;  // self is always valid
+        real norm = masses[i] / std::max(densities[i], density_floor) * K(i, i).poly6(0);  // self is always valid
         for (int k = off[i]; k < off[i + 1]; ++k) {
             const int j = idx[k];
             const real lj = surface_normals_[j].length();
-            if (lj < threshold) continue;
+            if (lj < 0.1 / smoothing_lengths[j]) continue;
             const Vec3 hat_j = surface_normals_[j] / lj;
             const Vec3 xij = positions[i] - positions[j];
             const real r = xij.length();
             const real vj = masses[j] / std::max(densities[j], density_floor);
-            div += (hat_j - hat_i).dot(grad_w(xij, r)) * vj;
-            norm += vj * kernels_.poly6(r);
+            div += (hat_j - hat_i).dot(grad_w(K(i, j), xij, r)) * vj;
+            norm += vj * K(i, j).poly6(r);
         }
         const real kappa = -div / norm;
         accelerations[i] += ni * (2 * sigma * kappa / std::max(densities[i], density_floor));
@@ -710,6 +750,54 @@ void Solver::add_body_acceleration() {
     const real g = params_.gravConstant;
 #pragma omp parallel for schedule(static)
     for (int i = 0; i < n; ++i) accelerations[i].y -= g;
+}
+
+void Solver::compute_kernel_correction() {
+    // Bonet & Lok (1999): M_i = sum_j V_j grad_i W_ij (x) (x_j - x_i) (fluid + walls);
+    // with L_i = M_i^-1, sum_j V_j (f_j - f_i) L_i grad_i W_ij is exact for any
+    // linear f. Inside resting fluid M ~ 0.94 I with the Spiky kernel: that is
+    // the measured ~6% gradient shortfall.
+    // At a free surface half the support is empty, M is near-singular, and
+    // inverting it would blow gradients up, so L fades to identity as kernel
+    // coverage drops (smoothstep 0.75 -> 0.95: smooth, to keep the integrators'
+    // order).
+    const int n = num_of_particles();
+    kernel_correction_.assign(n, Mat3::identity());
+    if (!params_.kernel_correction) return;
+    const auto& idx = neighbors.neighbor_indices;
+    const auto& off = neighbors.neighbor_offsets;
+    const auto& bidx = boundary_neighbors.neighbor_indices;
+    const auto& boff = boundary_neighbors.neighbor_offsets;
+    const bool walls = boff.size() == static_cast<size_t>(n) + 1;
+    const real density_floor = params_.target_density * 0.1;
+    auto grad_w = [](const KernelSet& k, const Vec3& xij, real r) { return r > 0 ? xij * (k.spiky_grad(r) / r) : Vec3{}; };
+
+#pragma omp parallel for schedule(static)
+    for (int i = 0; i < n; ++i) {
+        const Vec3 xi = positions[i];
+        Mat3 M;
+        real coverage = masses[i] / std::max(densities[i], density_floor) * K(i, i).poly6(0);
+        for (int k = off[i]; k < off[i + 1]; ++k) {
+            const int j = idx[k];
+            const Vec3 xij = xi - positions[j];
+            const real r = xij.length();
+            const real vj = masses[j] / std::max(densities[j], density_floor);
+            M += Mat3::outer(grad_w(K(i, j), xij, r), positions[j] - xi) * vj;
+            coverage += vj * K(i, j).poly6(r);
+        }
+        if (walls)
+            for (int k = boff[i]; k < boff[i + 1]; ++k) {
+                const int b = bidx[k];
+                const Vec3 xib = xi - boundary_positions[b];
+                const real r = xib.length();
+                const real vb = boundary_masses[b] / params_.target_density;
+                M += Mat3::outer(grad_w(KW(i), xib, r), boundary_positions[b] - xi) * vb;
+                coverage += vb * KW(i).poly6(r);
+            }
+        const real w = smoothstep(0.75, 0.95, coverage);
+        Mat3 L;
+        if (w > 0 && M.inverse(&L, 1e-6)) kernel_correction_[i] = L * w + Mat3::identity() * (1 - w);
+    }
 }
 
 void Solver::compute_density_rates() {
@@ -731,11 +819,11 @@ void Solver::compute_density_rates() {
     const bool walls = boff.size() == static_cast<size_t>(n) + 1;
     const real density_floor = params_.target_density * 0.1;
     const real c = params_.speed_of_sound;
-    const real hs = 0.5 * spec_.smoothing_radius;
-    const real diff_coeff = params_.delta_sph * hs * c;
+    const real delta_c = params_.delta_sph * c;  // diffusion coefficient = delta * hs_ij * c
     const real hydro = params_.target_density * params_.gravConstant / (c * c);
+    const bool corrected = params_.kernel_correction && kernel_correction_.size() == static_cast<size_t>(n);
 
-    auto grad_w = [&](const Vec3& xij, real r) { return r > 0 ? xij * (kernels_.spiky_grad(r) / r) : Vec3{}; };
+    auto grad_w = [](const KernelSet& k, const Vec3& xij, real r) { return r > 0 ? xij * (k.spiky_grad(r) / r) : Vec3{}; };
 
 #pragma omp parallel for schedule(static)
     for (int i = 0; i < n; ++i) {
@@ -746,13 +834,15 @@ void Solver::compute_density_rates() {
             const int j = idx[k];
             const Vec3 xij = xi - positions[j];
             const real r = xij.length();
-            const Vec3 gw = grad_w(xij, r);
-            d += masses[j] * (vi - velocities[j]).dot(gw);
-            if (diff_coeff > 0) {
+            const Vec3 gw = grad_w(K(i, j), xij, r);
+            const Vec3 gwc = corrected ? (kernel_correction_[i] + kernel_correction_[j]) * 0.5 * gw : gw;
+            d += masses[j] * (vi - velocities[j]).dot(gwc);
+            if (delta_c > 0) {
+                const real hs = 0.5 * K(i, j).h;  // smoothing length = half the pair's support
                 const real rho_h = -hydro * (positions[j].y - xi.y);
                 const real drho = densities[j] - densities[i] - rho_h;
                 // psi_ij . grad_i W with x_ji = -x_ij
-                diffusion += (masses[j] / std::max(densities[j], density_floor)) * 2 * drho * (-xij).dot(gw) /
+                diffusion += hs * (masses[j] / std::max(densities[j], density_floor)) * 2 * drho * (-xij).dot(gw) /
                              (r * r + 0.01 * hs * hs);
             }
         }
@@ -760,9 +850,10 @@ void Solver::compute_density_rates() {
             for (int k = boff[i]; k < boff[i + 1]; ++k) {
                 const int b = bidx[k];
                 const Vec3 xib = xi - boundary_positions[b];
-                d += boundary_masses[b] * vi.dot(grad_w(xib, xib.length()));
+                const Vec3 gwb = grad_w(KW(i), xib, xib.length());
+                d += boundary_masses[b] * vi.dot(corrected ? kernel_correction_[i] * gwb : gwb);
             }
-        density_rates[i] = d + diff_coeff * diffusion;
+        density_rates[i] = d + delta_c * diffusion;
     }
 }
 
@@ -781,7 +872,7 @@ void Solver::compute_xsph() {
         Vec3 c{};
         for (int k = off[i]; k < off[i + 1]; ++k) {
             const int j = idx[k];
-            const real w = kernels_.poly6(distance(pi, positions[j]));
+            const real w = K(i, j).poly6(distance(pi, positions[j]));
             c += (velocities[j] - vi) * (masses[j] * w / std::max(densities[j], density_floor));
         }
         c *= eps;
@@ -861,6 +952,250 @@ bool Solver::handle_bounds(int i) {
 }
 
 // ---------------------------------------------------------------------------
+// Adaptive particle resolution
+
+void Solver::compute_activity() {
+    // a_i = |grad v|_F * h_i / U : how much the velocity changes across one
+    // particle, relative to the flow's characteristic speed. Low = calm (merge),
+    // high = active (split).
+    const int n = num_of_particles();
+    activity_.assign(n, 0);
+    const auto& idx = neighbors.neighbor_indices;
+    const auto& off = neighbors.neighbor_offsets;
+    const real density_floor = params_.target_density * 0.1;
+    const real U = std::max(accuracy_.speed_scale, real(1e-9));
+#pragma omp parallel for schedule(static)
+    for (int i = 0; i < n; ++i) {
+        Mat3 G;
+        for (int k = off[i]; k < off[i + 1]; ++k) {
+            const int j = idx[k];
+            const Vec3 xij = positions[i] - positions[j];
+            const real r = xij.length();
+            if (r <= 0) continue;
+            const Vec3 gw = xij * (K(i, j).spiky_grad(r) / r);
+            G += Mat3::outer(velocities[j] - velocities[i], gw) * (masses[j] / std::max(densities[j], density_floor));
+        }
+        real f2 = 0;
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b) f2 += G.m[a][b] * G.m[a][b];
+        activity_[i] = std::sqrt(f2) * smoothing_lengths[i] / U;
+    }
+}
+
+void Solver::split_particle(int i) {
+    // 1 -> 8 children on a half-spacing cube inside the parent's cell. Mass /8,
+    // same velocity and density: mass, momentum, centroid, angular momentum and
+    // kinetic energy are all exactly conserved.
+    // Children START with 0.9x the parent's h (Vacondio et al. 2013/2016), so
+    // together they look like the parent to every neighbour. Their h then
+    // relaxes toward the finer target over ~2 h0/U (apply_refinement): an
+    // instant h/2 makes the new children "see" a suddenly packed neighbourhood
+    // and blows up (measured).
+    const int lv = levels[i];
+    if (lv >= kMaxRefineLevel) return;
+    const real q = 0.25 * spacing_of_level(lv);  // children sit at +-s/4
+    const Vec3 x = positions[i];
+    const real child_mass = masses[i] / 8;
+    const real child_h = 0.9 * smoothing_lengths[i];
+    // Copy the parent's state FIRST: add_particle() grows the arrays, which can
+    // reallocate them and leave any reference into them dangling (passing
+    // velocities[i] by reference gave children garbage velocities).
+    const Vec3 v = velocities[i];
+    const real rho = densities[i];
+    const real p = pressures[i];
+    bool first = true;
+    for (int c = 0; c < 8; ++c) {
+        const Vec3 off{(c & 1) ? q : -q, (c & 2) ? q : -q, (c & 4) ? q : -q};
+        int k;
+        if (first) {
+            k = i;  // the first child reuses the parent's slot and id
+            first = false;
+        } else {
+            k = add_particle(x + off, v, child_mass);
+        }
+        velocities[k] = v;
+        densities[k] = rho;
+        pressures[k] = p;
+        positions[k] = x + off;
+        prev_positions[k] = x + off;
+        masses[k] = child_mass;
+        levels[k] = static_cast<uint8_t>(lv + 1);
+        smoothing_lengths[k] = child_h;
+        xsph_velocity_correction[k] = {};
+    }
+    ++total_splits;
+}
+
+void Solver::merge_particles() {
+    // 8 -> 1, by nearest clusters. Each candidate (a particle that wants to be
+    // one level coarser), in id order, gathers its 7 nearest unclaimed
+    // candidates of the same level within one coarse spacing. If it finds 7,
+    // the 8 merge into one particle at the mass-weighted centre with
+    // momentum-weighted velocity: mass and momentum exact; the kinetic energy of
+    // their relative motion is lost and counted.
+    // (Grouping by fixed coarse grid cells almost never found 8 together once
+    // particles had drifted: fine particles leaving a refined region never
+    // merged and accumulated, measured.)
+    const int n = num_of_particles();
+    std::vector<char> remove(n, 0), claimed(n, 0);
+    std::vector<int> order;
+    for (int i = 0; i < n; ++i)
+        if (merge_wanted_[i] && levels[i] > 0) order.push_back(i);
+    if (order.empty()) return;
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return particle_ids[a] < particle_ids[b]; });
+    fluid_hash_.build(positions, spec_.smoothing_radius);  // positions moved since the last evaluate
+    std::vector<std::pair<real, int>> near;
+    for (int i : order) {
+        if (claimed[i]) continue;
+        const int lv = levels[i];
+        const real reach = spacing_of_level(lv - 1);  // one coarse spacing
+        near.clear();
+        fluid_hash_.for_each_near(positions[i], reach, positions, [&](int32_t j) {
+            if (j != i && !claimed[j] && merge_wanted_[j] && levels[j] == lv)
+                near.push_back({distance_squared(positions[i], positions[j]), j});
+        });
+        if (near.size() < 7) continue;
+        std::partial_sort(near.begin(), near.begin() + 7, near.end());
+        int group[8] = {i};
+        for (int k = 0; k < 7; ++k) group[k + 1] = near[k].second;
+        {
+            real m = 0, ke_before = 0, hmax = 0;
+            Vec3 mx{}, mv{};
+            real mrho = 0;
+            int keep = group[0];
+            for (int k = 0; k < 8; ++k) {
+                const int j = group[k];
+                m += masses[j];
+                mx += positions[j] * masses[j];
+                mv += velocities[j] * masses[j];
+                mrho += densities[j] * masses[j];
+                ke_before += 0.5 * masses[j] * velocities[j].length_squared();
+                hmax = std::max(hmax, smoothing_lengths[j]);
+                if (particle_ids[j] < particle_ids[keep]) keep = j;
+            }
+            const Vec3 v = mv / m;
+            merge_kinetic_energy_loss += ke_before - 0.5 * m * v.length_squared();
+            for (int k = 0; k < 8; ++k)
+                if (group[k] != keep) remove[group[k]] = 1;
+            positions[keep] = mx / m;
+            prev_positions[keep] = positions[keep];
+            velocities[keep] = v;
+            masses[keep] = m;
+            densities[keep] = mrho / m;
+            pressures[keep] = pressure_from_density(densities[keep]);
+            levels[keep] = static_cast<uint8_t>(lv - 1);
+            smoothing_lengths[keep] = hmax;  // relaxes up toward the coarser target
+            xsph_velocity_correction[keep] = {};
+            for (int k = 0; k < 8; ++k) claimed[group[k]] = 1;
+            ++total_merges;
+        }
+    }
+    // Compact: drop the merged-away particles from every per-particle array.
+    size_t w = 0;
+    for (int i = 0; i < n; ++i) {
+        if (remove[i]) continue;
+        if (static_cast<int>(w) != i) {
+            positions[w] = positions[i];
+            velocities[w] = velocities[i];
+            densities[w] = densities[i];
+            pressures[w] = pressures[i];
+            masses[w] = masses[i];
+            prev_positions[w] = prev_positions[i];
+            xsph_velocity_correction[w] = xsph_velocity_correction[i];
+            particle_ids[w] = particle_ids[i];
+            levels[w] = levels[i];
+            smoothing_lengths[w] = smoothing_lengths[i];
+        }
+        ++w;
+    }
+    resize_state(w);
+}
+
+real Solver::target_smoothing_length(int i) const {
+    const int lv = levels[i];
+    const real h0 = spec_.smoothing_radius;
+    real target = smoothing_length_of_level(lv);
+    if (lv == 0 || params_.refine_regions.empty()) return target;
+    // Inside a region: blend from the base h at the region's edge to the
+    // level's h one base-h inside it (no 2x jump across the boundary).
+    real depth = -1;
+    const Vec3 x = positions[i];
+    for (const auto& r : params_.refine_regions) {
+        if (r.level < lv) continue;
+        const real d = std::min({x.x - r.lo.x, r.hi.x - x.x, x.y - r.lo.y, r.hi.y - x.y, x.z - r.lo.z, r.hi.z - x.z});
+        depth = std::max(depth, d);
+    }
+    if (depth < 0) return target;  // refined by activity, not by a region
+    return h0 + (target - h0) * smoothstep(0.0, h0, depth);
+}
+
+void Solver::apply_refinement(real dt) {
+    if (params_.max_refine_level <= 0 || positions.empty()) return;
+    const int n = num_of_particles();
+    const int max_level = params_.max_refine_level;
+    const bool use_activity = params_.refine_activity > 0 && activity_.size() == static_cast<size_t>(n);
+    const real h0 = spec_.smoothing_radius;
+    const real s0 = spec_.particle_spacing;
+    // Walls are base-resolution particles: don't refine within h0 + s0 of them
+    // (a fine particle there would see too few wall particles).
+    const Vec3 lo = params_.boundary_pos - params_.boundary_dim * 0.5 + Vec3{h0 + s0, h0 + s0, h0 + s0};
+    const Vec3 hi = params_.boundary_pos + params_.boundary_dim * 0.5 - Vec3{h0 + s0, h0 + s0, h0 + s0};
+    auto near_wall = [&](const Vec3& x) {
+        if (boundary_positions.empty()) return false;
+        return x.x < lo.x || x.z < lo.z || x.x > hi.x || x.z > hi.z || x.y < lo.y;  // no ceiling
+    };
+    auto region_level = [&](const Vec3& x, real margin) {
+        int l = 0;
+        for (const auto& r : params_.refine_regions)
+            if (x.x >= r.lo.x - margin && x.y >= r.lo.y - margin && x.z >= r.lo.z - margin &&
+                x.x <= r.hi.x + margin && x.y <= r.hi.y + margin && x.z <= r.hi.z + margin)
+                l = std::max(l, r.level);
+        return std::min(l, max_level);
+    };
+
+    std::vector<char> split(n, 0);
+    merge_wanted_.assign(n, 0);
+    for (int i = 0; i < n; ++i) {
+        const int cur = levels[i];
+        const Vec3 x = positions[i];
+        const real a = use_activity ? activity_[i] : 0;
+        // Refine: inside a region below its level, or active.
+        int want_up = region_level(x, 0);
+        if (use_activity && a > params_.refine_activity) want_up = std::max(want_up, cur + 1);
+        if (want_up > cur && cur < max_level && !near_wall(x)) {
+            split[i] = 1;
+            continue;
+        }
+        // Coarsen: only outside every region (with a margin of h0: hysteresis)
+        // and, with activity on, only when calm.
+        int keep = region_level(x, h0);
+        if (use_activity && a >= params_.coarsen_activity) keep = std::max(keep, cur);
+        if (!use_activity && params_.refine_regions.empty()) keep = cur;  // nothing asks for coarsening
+        if (keep < cur) merge_wanted_[i] = 1;
+    }
+    // Merges compact the arrays (indices shift), so record split targets by id first.
+    std::vector<uint32_t> split_ids;
+    for (int i = 0; i < n; ++i)
+        if (split[i]) split_ids.push_back(particle_ids[i]);
+    merge_particles();
+    rebuild_id_index();
+    for (uint32_t id : split_ids) {
+        const int i = index_of_id(id);
+        if (i >= 0) split_particle(i);
+    }
+    rebuild_id_index();
+    // Relax every h toward its target (smooth in time; time constant 2 h0 / U).
+    const real tau = 2 * h0 / std::max(accuracy_.speed_scale, real(1e-9));
+    const real k = std::min(real(1), dt / tau);
+    const int m = num_of_particles();
+#pragma omp parallel for schedule(static)
+    for (int i = 0; i < m; ++i) {
+        const real target = target_smoothing_length(i);
+        smoothing_lengths[i] += (target - smoothing_lengths[i]) * k;
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Interactions
 
 int Solver::find_closest_particle_to_ray(const Vec3& origin, const Vec3& dir) const {
@@ -925,14 +1260,15 @@ ProbeSample Solver::sample_probe(const ProbeSpec& spec) const {
     const real density_floor = params_.target_density * 0.1;
     if (spec.kind == ProbeKind::POINT) {
         const Vec3 x = spec.position;
-        const real h = spec_.smoothing_radius;
+        const real h = spec_.smoothing_radius;  // largest support (search radius)
         real sum_w = 0, rho = 0, p = 0;
         Vec3 v{}, first_moment{};
         auto visit = [&](int j) {
             const Vec3 d = positions[j] - x;
             const real r = d.length();
-            if (r >= h) return;
-            const real w = masses[j] / std::max(densities[j], density_floor) * kernels_.poly6(r);
+            const KernelSet kj(smoothing_lengths[j]);
+            if (r >= kj.h) return;
+            const real w = masses[j] / std::max(densities[j], density_floor) * kj.poly6(r);
             sum_w += w;
             rho += w * densities[j];
             p += w * pressures[j];
@@ -1065,7 +1401,7 @@ SimStats Solver::compute_stats() const {
 
 real RealtimeDriver::stability_dt() const {
     const auto& p = solver_.params();
-    const real h = solver_.smoothing_radius();
+    const real h = solver_.min_smoothing_length();  // the finest particles set the step
     // Acoustic CFL: pressure waves travel at c, particles at up to velocity_limit.
     const real dt_cfl = p.cfl_safety * h / std::max(p.speed_of_sound + p.velocity_limit, real(0.001));
     // Viscous diffusion limit (dt <= 0.125 h^2 / nu). Only binds for very viscous fluids.

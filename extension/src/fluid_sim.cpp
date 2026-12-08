@@ -221,7 +221,12 @@ Color FluidSim::color_for(int i) const {
 
 void FluidSim::update_particle_buffer() {
     const int n = solver_->num_of_particles();
-    if (multimesh_.is_null() || multimesh_->get_instance_count() != n) return;
+    if (multimesh_.is_null()) return;
+    if (multimesh_->get_instance_count() != n) {  // adaptive resolution changes the particle count
+        multimesh_->set_instance_count(n);
+        buffer_.resize(static_cast<int64_t>(n) * 16);
+    }
+    const double base_mass = solver_->particle_mass();
     const bool interp = enable_interpolation_ && !is_paused() &&
                         solver_->prev_positions.size() == solver_->positions.size();
     const double t = interp ? Engine::get_singleton()->get_physics_interpolation_fraction() : 1.0;
@@ -235,9 +240,12 @@ void FluidSim::update_particle_buffer() {
         const Color c = color_for(i);
         float* o = w + static_cast<size_t>(i) * 16;
         // Transform3D rows: basis row + origin component (identity basis).
-        o[0] = 1; o[1] = 0; o[2] = 0; o[3] = static_cast<float>(p.x);
-        o[4] = 0; o[5] = 1; o[6] = 0; o[7] = static_cast<float>(p.y);
-        o[8] = 0; o[9] = 0; o[10] = 1; o[11] = static_cast<float>(p.z);
+        // Drawn size follows the particle's volume: (m_i / m_base)^(1/3) (a refined
+        // particle, 1/8 the mass, is drawn at half the diameter).
+        const float sc = base_mass > 0 ? static_cast<float>(std::cbrt(solver_->masses[i] / base_mass)) : 1.0f;
+        o[0] = sc; o[1] = 0; o[2] = 0; o[3] = static_cast<float>(p.x);
+        o[4] = 0; o[5] = sc; o[6] = 0; o[7] = static_cast<float>(p.y);
+        o[8] = 0; o[9] = 0; o[10] = sc; o[11] = static_cast<float>(p.z);
         o[12] = c.r; o[13] = c.g; o[14] = c.b; o[15] = c.a;
     }
     // Selection highlight: the selected particle and its current neighbors.

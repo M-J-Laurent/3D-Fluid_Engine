@@ -38,6 +38,14 @@ enum class Integrator { SYMPLECTIC_EULER, VERLET, RK4 };
 
 enum class BalanceMode { DIAL, TARGET_ERROR, TARGET_FPS, TARGET_COMPUTE };
 
+// Adaptive resolution: a box where particles are refined to at least `level`
+// (each level = half the spacing, 1/8 the mass). Config: "refine = x0 y0 z0 x1 y1 z1 level=1".
+struct RefinementRegion {
+    Vec3 lo{}, hi{};
+    int level = 1;
+};
+inline constexpr int kMaxRefineLevel = 3;
+
 // Which accuracy knobs are derived from the dial (`auto`, the default) rather
 // than set by hand. In a config: "speed_of_sound = auto" or a number (manual).
 struct AutoKnobs {
@@ -47,6 +55,7 @@ struct AutoKnobs {
     bool delta_sph = true;
     bool integrator = true;
     bool density_mode = true;
+    bool kernel_correction = true;
     bool surface_tension = true;
 };
 
@@ -115,6 +124,11 @@ struct SimParams {
     // Surface tension coefficient sigma [N/m] (water/air 0.0728), CSF model
     // (Morris 2000). `auto` turns it on only when the Weber number says it matters.
     real surface_tension = 0.0728;
+    // Kernel-gradient correction (Bonet & Lok 1999): makes pressure gradients
+    // and velocity divergences exact for linear fields. Without it the Spiky
+    // gradient falls ~6% short on a lattice (+3.4% over-pressure at 1 m depth).
+    // `auto` = on. Fades out smoothly at free surfaces (kernel coverage < 1).
+    bool kernel_correction = true;
     Integrator integrator = Integrator::SYMPLECTIC_EULER;  // `auto` by default
     real dampMultiplier = 0.9;         // wall restitution
     real xsph_epsilon = 0.3;           // XSPH velocity smoothing (dimensionless)
@@ -159,6 +173,20 @@ struct SimParams {
     // (e.g. a submarine at 3 m/s).
     real characteristic_speed = 0;
     ErrorModelParams error_model;
+
+    // --- Adaptive particle resolution (Adams et al. 2007; Vacondio et al. 2013/2016) ---
+    // order_of_inacuracy sets the BASE (coarsest) particle size. Particles
+    // split 1 -> 8 where finer resolution is wanted and merge 8 -> 1 where it no
+    // longer is. Mass and momentum are conserved exactly.
+    //  - refine regions: boxes with a minimum level (e.g. around a hull);
+    //  - activity: refine where the velocity changes a lot across a particle,
+    //    a = |grad v| h / U > refine_activity, coarsen where a < coarsen_activity
+    //    ("merge particles with low action"); 0 = off.
+    // max_refine_level caps both (0 = adaptive resolution off).
+    std::vector<RefinementRegion> refine_regions;
+    int max_refine_level = 0;
+    real refine_activity = 0;
+    real coarsen_activity = 0;
 
     // --- Sensor probes (config: one "probe = ..." line each, repeatable) ---
     std::vector<ProbeSpec> probes;

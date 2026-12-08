@@ -28,4 +28,16 @@ void build_neighbor_lists(const SpatialHash& hash, const std::vector<Vec3>& posi
 void build_cross_neighbor_lists(const SpatialHash& hash, const std::vector<Vec3>& grid_positions,
                                 const std::vector<Vec3>& queries, real radius, NeighborList& out);
 
+// Variable smoothing length (adaptive resolution): j is a neighbour of i iff
+// |x_i - x_j| < (h_i + h_j) / 2. Symmetric by construction. h_max bounds every
+// h_j (the hash cell size).
+void build_neighbor_lists_variable(const SpatialHash& hash, const std::vector<Vec3>& positions,
+                                   const std::vector<real>& h, real h_max, NeighborList& out);
+// Cross version: b is a neighbour of query i iff |q_i - x_b| < (hq_i + hg_b) / 2.
+// h_grid_max bounds every hg_b.
+void build_cross_neighbor_lists_variable(const SpatialHash& hash, const std::vector<Vec3>& grid_positions,
+                                         const std::vector<real>& h_grid, real h_grid_max,
+                                         const std::vector<Vec3>& queries, const std::vector<real>& h_queries,
+                                         NeighborList& out);
+
 }  // namespace sph

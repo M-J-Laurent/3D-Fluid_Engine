@@ -321,28 +321,54 @@ void Solver::step_symplectic_euler(real dt) {
     for (int i = 0; i < n; ++i) positions[i] += (velocities[i] + xsph_velocity_correction[i]) * dt;
 }
 
-// 2nd order Stormer-Verlet, kick-drift-kick: half kick of v, full drift of
-// x and rho with the half-step velocity, half kick with the new forces.
-// Velocity-dependent forces (viscosity) see the half-step velocity in the
-// second kick.
+// 2nd order Stormer-Verlet, kick-drift-kick, made second order for the parts
+// of SPH that plain velocity Verlet assumes away (measured 2026-12-07: those
+// pinned it at order 1.0):
+//  - velocity-dependent forces (viscosity, artificial viscosity): the second
+//    force is evaluated at a PREDICTED end velocity v_n + dt a_n, not at
+//    v_half (that error is O(dt) in the kick -> first order overall);
+//  - XSPH (part of dx/dt, depends on x): trapezoid over the drift,
+//    (X(x_n, v_half) + X(x_n+1, v_half)) / 2;
+//  - continuity density (d rho/dt depends on x): trapezoid over the drift
+//    with the half-step velocity, so rho still moves with the kicked
+//    velocity (the symplectic ordering CONTINUITY needs to stay stable).
+// Cost: 2 force evaluations + 2 cheap XSPH/density-rate passes per step.
 void Solver::step_verlet(real dt) {
     const int n = num_of_particles();
     const bool cont = params_.density_mode == DensityMode::CONTINUITY;
     const real half = 0.5 * dt;
-    evaluate();
+    evaluate();  // a(x_n, v_n, rho_n)
     sample_due_probes();
+    rho0_ = densities;  // rho_n
+    v0_.resize(n);      // v_half
+    kx_.resize(n);      // X(x_n, v_half)
+    krho_.resize(n);    // D(x_n, v_half)
 #pragma omp parallel for schedule(static)
-    for (int i = 0; i < n; ++i) velocities[i] += accelerations[i] * half;
+    for (int i = 0; i < n; ++i) velocities[i] += accelerations[i] * half;  // kick
+    v0_ = velocities;
+    compute_xsph();  // at (x_n, v_half): positions unchanged, neighbours valid
+    kx_ = xsph_velocity_correction;
     if (cont) {
-        compute_density_rates();  // at the half-step velocity
-#pragma omp parallel for schedule(static)
-        for (int i = 0; i < n; ++i) densities[i] += density_rates[i] * dt;
+        compute_density_rates();
+        krho_ = density_rates;
     }
 #pragma omp parallel for schedule(static)
-    for (int i = 0; i < n; ++i) positions[i] += (velocities[i] + xsph_velocity_correction[i]) * dt;
-    evaluate();
+    for (int i = 0; i < n; ++i) {
+        positions[i] += (v0_[i] + kx_[i]) * dt;                  // drift (predictor)
+        if (cont) densities[i] = rho0_[i] + krho_[i] * dt;       // rho predictor
+        velocities[i] = v0_[i] + accelerations[i] * half;         // predicted v_n+1 for v-dependent forces
+    }
+    evaluate();  // a(x_n+1, v_pred, rho_pred); neighbours now at x_n+1
+    std::vector<Vec3> a1 = accelerations;
+    velocities = v0_;  // trapezoid corrections use the half-step velocity
+    compute_xsph();
+    if (cont) compute_density_rates();
 #pragma omp parallel for schedule(static)
-    for (int i = 0; i < n; ++i) velocities[i] += accelerations[i] * half;
+    for (int i = 0; i < n; ++i) {
+        positions[i] += (xsph_velocity_correction[i] - kx_[i]) * half;  // XSPH trapezoid
+        if (cont) densities[i] = rho0_[i] + (krho_[i] + density_rates[i]) * half;  // rho trapezoid
+        velocities[i] = v0_[i] + a1[i] * half;  // kick
+    }
 }
 
 // Classic 4th order Runge-Kutta on (x, v, rho).
@@ -386,10 +412,21 @@ void Solver::step_rk4(real dt) {
 }
 
 void Solver::finish_step() {
-    clamp_velocities();
+    // Both are non-smooth safety nets applied OUTSIDE the integrator: if they
+    // fire in normal operation they cap every integrator at first order. Count them.
     const int n = num_of_particles();
-#pragma omp parallel for schedule(static)
-    for (int i = 0; i < n; ++i) handle_bounds(i);  // backstop only; walls are boundary particles
+    const real lim = params_.velocity_limit;
+    int clamped = 0, bounced = 0;
+#pragma omp parallel for schedule(static) reduction(+ : clamped, bounced)
+    for (int i = 0; i < n; ++i) {
+        if (velocities[i].length_squared() > lim * lim) ++clamped;
+        if (handle_bounds(i)) ++bounced;  // backstop only; walls are boundary particles
+    }
+    clamp_velocities();
+    last_clamp_hits = clamped;
+    last_backstop_hits = bounced;
+    total_clamp_hits += clamped;
+    total_backstop_hits += bounced;
 }
 
 void Solver::rebuild_neighbors() {
@@ -787,13 +824,22 @@ void Solver::attract_repulse_particles() {
     }
 }
 
-void Solver::handle_bounds(int i) {
+bool Solver::handle_bounds(int i) {
     Vec3 pos = positions[i];
     Vec3 vel = velocities[i];
+    bool hit = false;
     const Vec3 origin = params_.boundary_pos;
     const Vec3 rel = pos - origin;
     const real r = spec_.inacurate_radius;
-    const Vec3 limits = params_.boundary_dim * 0.5 - Vec3{r, r, r};
+    // With boundary particles, THEY are the wall: the first fluid lattice layer
+    // sits exactly at box edge + r, so a limit there fired on 10-24% of all
+    // particles every step. That is a non-smooth bounce outside the integrator,
+    // which made Verlet/RK4 first order and damped energy at the walls. The
+    // backstop now sits at the first wall-particle layer (one spacing further
+    // out) and only catches a particle that broke through the wall. Without
+    // boundary particles it is the only wall and keeps the old limit.
+    const real inset = boundary_positions.empty() ? r : r - spec_.particle_spacing;
+    const Vec3 limits = params_.boundary_dim * 0.5 - Vec3{inset, inset, inset};
     const real damp = params_.dampMultiplier;
 
     for (int axis = 0; axis < 3; ++axis) {
@@ -801,14 +847,17 @@ void Solver::handle_bounds(int i) {
             const real pen = rel[axis] - limits[axis];
             pos[axis] = origin[axis] + limits[axis] - pen;
             vel[axis] *= -damp;
+            hit = true;
         } else if (rel[axis] < -limits[axis]) {
             const real pen = -limits[axis] - rel[axis];
             pos[axis] = origin[axis] - limits[axis] + pen;
             vel[axis] *= -damp;
+            hit = true;
         }
     }
     positions[i] = pos;
     velocities[i] = vel;
+    return hit;
 }
 
 // ---------------------------------------------------------------------------

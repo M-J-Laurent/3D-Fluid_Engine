@@ -172,16 +172,17 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
     }
 
     // 5. Density treatment + free surface.
-    //    PROVISIONAL rule from two measurements (ADAMI walls, 2026-12-07):
-    //    SUMMATION wins when well resolved (19 particles deep), CONTINUITY when
-    //    coarse (4 deep). Crossover assumed at ~10 particles across L until the
-    //    calibration study measures it.
+    //    PROVISIONAL: CONTINUITY everywhere. The earlier "SUMMATION when well
+    //    resolved" rule rested on data contaminated by the wall backstop firing
+    //    on 10-24% of particles every step (fixed 2026-12-07). Clean data, ADAMI
+    //    walls: 19-deep column, CONTINUITY +0.7/+2.0/+3.4% with ~12 Pa noise vs
+    //    SUMMATION -3.3/-2.2/-0.7% with ~1-2 kPa noise; 4-deep pool, CONTINUITY
+    //    calm and dissipative. The dam-break benchmark should confirm it.
     {
-        constexpr real kContinuityBelowParticlesAcross = 10;
         std::string why;
         if (p.auto_knobs.density_mode) {
-            p.density_mode = L / s < kContinuityBelowParticlesAcross ? DensityMode::CONTINUITY : DensityMode::SUMMATION;
-            why = fmt(" (auto: %.3g particles across L, provisional crossover 10)", L / s);
+            p.density_mode = DensityMode::CONTINUITY;
+            why = " (auto, provisional)";
         }
         const bool cont = p.density_mode == DensityMode::CONTINUITY;
         if (p.auto_knobs.delta_sph) p.delta_sph = cont ? 0.1 : 0.0;
@@ -193,9 +194,9 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
         e.automatic = p.auto_knobs.delta_sph && p.auto_knobs.density_mode;
         e.estimate = -1;
         e.basis = ErrorBasis::UNQUANTIFIED;
-        e.note = cont ? "measured (ADAMI): 19-deep column -0.4..-7% (surface sinks 4-7 cm); 4-deep pool calm, "
-                        "dissipative. Shepard density re-init is the known fix for the sinking"
-                      : "measured (ADAMI): 19-deep column -1.3..-0.2%, energy +0.3%; 4-deep pool injects ~5% energy/10 s";
+        e.note = cont ? "measured (ADAMI): 19-deep column +0.7/+2.0/+3.4% (over-pressure grows with depth: Spiky "
+                        "gradient ~6% short on a lattice), noise ~12 Pa, surface -0.2 cm; dissipative"
+                      : "measured (ADAMI): 19-deep column -3.3/-2.2/-0.7%, noise ~1-2 kPa; p>=0 clamp caps RK4 at ~1.7-2.5";
         b.sources.push_back(e);
     }
 

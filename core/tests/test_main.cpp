@@ -501,7 +501,11 @@ void test_running_stat() {
 void test_point_probe_interpolation() {
     // Inside a resting lattice the Shepard estimate must return rest density,
     // full kernel coverage and a symmetric neighbourhood (consistency ~ 0).
+    // SUMMATION: the density field comes from compute_densities() with the
+    // lattice-calibrated mass.
     SimParams p;
+    p.density_mode = DensityMode::SUMMATION;
+    p.auto_knobs.density_mode = false;
     p.boundary_dim = {12, 12, 12};
     p.boundary_pos = {0, 0, 0};
     p.fluid_dim = {12, 12, 12};
@@ -710,6 +714,41 @@ SimParams dam_break_params() {
     return p;
 }
 
+void test_wall_backstop_idle() {
+    // With boundary particles, the boundary particles are the wall: the
+    // handle_bounds backstop must never fire in normal operation. (It used to
+    // fire on 10-24% of particles every step, which capped Verlet/RK4 at
+    // first order and distorted the near-wall physics.)
+    SimParams p = dam_break_params();
+    Solver s(p);
+    s.generate_water();
+    RealtimeDriver d(s);
+    for (int f = 0; f < 60; ++f) d.tick(1.0 / 60);  // 1 s of a dam break: the surge hits the far wall
+    std::printf("  backstop hits %lld, velocity clamp hits %lld over 1 s\n", s.total_backstop_hits,
+                s.total_clamp_hits);
+    CHECK(s.total_backstop_hits == 0);
+    CHECK(s.total_clamp_hits == 0);
+}
+
+void test_integrator_orders() {
+    // Each integrator must reach (about) its textbook order on a moving scene.
+    // Verlet was stuck at 1.0 before velocity-dependent forces, XSPH and the
+    // continuity density got second-order treatment.
+    SimParams p = dam_break_params();
+    Solver s(p);
+    s.generate_water();
+    RealtimeDriver d(s);
+    for (int f = 0; f < 3; ++f) d.tick(1.0 / 60);
+    const double dt = d.stability_dt();
+    const double ve = measure_time_error(s, Integrator::VERLET, dt, 0.05).observed_order;
+    const double rk = measure_time_error(s, Integrator::RK4, dt, 0.05).observed_order;
+    std::printf("  observed order: Verlet %.2f, RK4 %.2f\n", ve, rk);
+    CHECK(ve > 1.8);
+    // 2.9-3.6 depending on resolution (4.0 with artificial viscosity off): its
+    // on/off switch is the remaining kink. Guard: clearly beyond second order.
+    CHECK(rk > 2.5 && rk > ve + 0.5);
+}
+
 void test_time_error_measurement() {
     // Trajectory Richardson on a moving scene: symplectic Euler must show
     // first order, and higher-order integrators a smaller error.
@@ -786,6 +825,8 @@ const TestCase kTests[] = {
     {"accuracy_budget_balanced", test_accuracy_budget_balanced},
     {"integrators_agree_and_converge", test_integrators_agree_and_converge},
     {"surface_tension_laplace", test_surface_tension_laplace},
+    {"wall_backstop_idle", test_wall_backstop_idle},
+    {"integrator_orders", test_integrator_orders},
     {"time_error_measurement", test_time_error_measurement},
     {"planner_meets_goals", test_planner_meets_goals},
     {"lattice_fill_whole_particles", test_lattice_fill_whole_particles},

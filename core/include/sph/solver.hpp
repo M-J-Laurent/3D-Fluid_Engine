@@ -181,6 +181,11 @@ public:
     // Free-surface height of the initial still water (used by HYDROSTATIC references).
     real initial_surface_y() const { return initial_surface_y_; }
 
+    // Safety-net activity (non-smooth corrections outside the integrator).
+    // Healthy runs keep these at 0.
+    int last_clamp_hits = 0, last_backstop_hits = 0;
+    long long total_clamp_hits = 0, total_backstop_hits = 0;
+
     real avDens = 0;
     real density_EWMA = 0;
     real time = 0;  // simulated seconds
@@ -216,7 +221,7 @@ private:
     void step_verlet(real dt);
     void step_rk4(real dt);
     void finish_step();  // velocity clamp + wall backstop after any integrator
-    void handle_bounds(int i);
+    bool handle_bounds(int i);  // true if the backstop had to act
     void resize_state(size_t n);
     real rand_range(real lo, real hi);
 

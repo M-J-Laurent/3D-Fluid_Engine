@@ -73,10 +73,19 @@ Output folder: `params.cfg` (the exact parameters used), `stats.csv` (one row pe
 `order_of_inacuracy` is **the accuracy dial**. It is continuous: each −1 gives 10× more particles per m³
 (27 = 31 cm particles, 25 = 6.7 cm, 22 = 3.1 cm, 31 = 6.7 m for lake-scale runs).
 
-The other accuracy knobs are `speed_of_sound` (stiffness), `cfl_safety` (time step) and
-`artificial_viscosity` (numerical damping). They default to `auto`: the dial picks them so each one's
-error stays ≤ `balance_fraction` (0.25) of the particle-size error, within stability limits. Give a number
-to set one by hand.
+The other accuracy knobs all default to `auto`. The dial picks each one so its error stays
+≤ `balance_fraction` (0.25) of the particle-size error, within stability limits. Give a value to set one by hand.
+
+| knob | what it controls | values |
+|---|---|---|
+| `speed_of_sound` | stiffness | m/s |
+| `cfl_safety` | time step | |
+| `integrator` | time integration | `SYMPLECTIC_EULER` (1st order), `VERLET` (2nd), `RK4` (4th) |
+| `artificial_viscosity` | numerical damping | |
+| `density_mode` | how density is computed | `SUMMATION`, or `CONTINUITY` + `delta_sph` diffusion |
+| `surface_tension` | CSF surface tension | σ in N/m; auto = on only when the Weber number says it matters |
+
+`wall_pressure` is `ADAMI` (default, measured best) or `MIRROR`.
 
 ```sh
 build/release/core/sph_run --config configs/default.cfg --accuracy                           # error budget

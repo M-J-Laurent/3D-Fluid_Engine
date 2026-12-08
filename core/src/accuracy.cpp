@@ -98,33 +98,56 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
         b.sources.push_back(e);
     }
 
-    // 3. Time integration (symplectic Euler, first order): e ~ C (U dt / s)^p.
+    // 3. Time integration: e ~ C (U dt / s)^p, p = integrator order (theory).
+    //    Calibrated: pick the integrator + time step with the least work
+    //    (evaluations per step / cfl) that meets f * e_spatial.
+    //    Uncalibrated: an unproven bound must not cost compute, so keep the
+    //    cheapest integrator at its stability limit and only report.
     {
         const real vmax = p.speed_of_sound + p.velocity_limit;
+        auto cfl_for = [&](Integrator it, std::string& why) {
+            const real x = std::pow(f * e_spatial / std::max(m.time_coeff, real(1e-12)), real(1) / integrator_order(it));
+            const real dt_target = x * s / std::max(U, real(1e-9));
+            real cfl = dt_target * vmax / h;
+            why = "balanced";
+            if (cfl > kMaxCfl) { cfl = kMaxCfl; why = "stability limit"; }
+            if (cfl < kMinCfl) { cfl = kMinCfl; why = "floor"; }
+            return cfl;
+        };
         std::string why;
-        if (p.auto_knobs.cfl_safety) {
-            if (!m.time_calibrated) {
+        if (!m.time_calibrated) {
+            if (p.auto_knobs.integrator) p.integrator = Integrator::SYMPLECTIC_EULER;
+            if (p.auto_knobs.cfl_safety) {
                 p.cfl_safety = kMaxCfl;
                 why = "stability limit (time model uncalibrated: not tightened)";
-            } else {
-                const real x = std::pow(f * e_spatial / std::max(m.time_coeff, real(1e-12)), 1 / m.time_order);
-                const real dt_target = x * s / std::max(U, real(1e-9));
-                p.cfl_safety = dt_target * vmax / h;
-                why = "balanced";
-                if (p.cfl_safety > kMaxCfl) { p.cfl_safety = kMaxCfl; why = "stability limit"; }
-                if (p.cfl_safety < kMinCfl) { p.cfl_safety = kMinCfl; why = "floor"; }
             }
+        } else if (p.auto_knobs.integrator) {
+            real best_cost = 1e300;
+            for (Integrator it : {Integrator::SYMPLECTIC_EULER, Integrator::VERLET, Integrator::RK4}) {
+                std::string w;
+                const real cfl = p.auto_knobs.cfl_safety ? cfl_for(it, w) : p.cfl_safety;
+                const real cost = integrator_evaluations(it) / cfl;
+                if (cost < best_cost) {
+                    best_cost = cost;
+                    p.integrator = it;
+                    if (p.auto_knobs.cfl_safety) { p.cfl_safety = cfl; why = w + ", cheapest integrator"; }
+                }
+            }
+        } else if (p.auto_knobs.cfl_safety) {
+            p.cfl_safety = cfl_for(p.integrator, why);
         }
         const real dt = p.cfl_safety * h / vmax;
         ErrorSource e;
         e.name = "time integration";
-        e.knob = "cfl_safety";
-        e.setting = fmt("%.3g", p.cfl_safety) + " -> dt " + fmt("%.3g s", dt) + ", symplectic Euler (1st order)" +
-                    (p.auto_knobs.cfl_safety ? ", " + why : "");
-        e.automatic = p.auto_knobs.cfl_safety;
-        e.estimate = m.time_coeff * std::pow(U * dt / s, m.time_order);
+        e.knob = "cfl_safety + integrator";
+        e.setting = fmt("%.3g", p.cfl_safety) + " -> dt " + fmt("%.3g s", dt) + ", " + to_string(p.integrator) +
+                    " (order " + std::to_string(integrator_order(p.integrator)) + ", " +
+                    std::to_string(integrator_evaluations(p.integrator)) + " evaluations/step)" +
+                    (why.empty() ? "" : ", " + why);
+        e.automatic = p.auto_knobs.cfl_safety && p.auto_knobs.integrator;
+        e.estimate = m.time_coeff * std::pow(U * dt / s, integrator_order(p.integrator));
         e.basis = m.time_calibrated ? ErrorBasis::PROVISIONAL : ErrorBasis::BOUND;
-        e.note = "C*(U dt/spacing)^p; dt study (cfl 0.4->0.1) was below noise. Verlet/RK4 planned";
+        e.note = "C*(U dt/spacing)^order; dt study (cfl 0.4->0.1) was below noise";
         b.sources.push_back(e);
     }
 
@@ -146,7 +169,79 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
         b.sources.push_back(e);
     }
 
-    // 5. Floating point.
+    // 5. Density treatment + free surface.
+    //    PROVISIONAL rule from two measurements (ADAMI walls, 2026-12-07):
+    //    SUMMATION wins when well resolved (19 particles deep), CONTINUITY when
+    //    coarse (4 deep). Crossover assumed at ~10 particles across L until the
+    //    calibration study measures it.
+    {
+        constexpr real kContinuityBelowParticlesAcross = 10;
+        std::string why;
+        if (p.auto_knobs.density_mode) {
+            p.density_mode = L / s < kContinuityBelowParticlesAcross ? DensityMode::CONTINUITY : DensityMode::SUMMATION;
+            why = fmt(" (auto: %.3g particles across L, provisional crossover 10)", L / s);
+        }
+        const bool cont = p.density_mode == DensityMode::CONTINUITY;
+        if (p.auto_knobs.delta_sph) p.delta_sph = cont ? 0.1 : 0.0;
+        ErrorSource e;
+        e.name = "density / free surface";
+        e.knob = "density_mode + delta_sph";
+        e.setting = std::string(cont ? "CONTINUITY" : "SUMMATION") + why + fmt(", delta %.3g", p.delta_sph) +
+                    (cont ? ", negative pressure allowed" : ", pressure clamped >= 0");
+        e.automatic = p.auto_knobs.delta_sph && p.auto_knobs.density_mode;
+        e.estimate = -1;
+        e.basis = ErrorBasis::UNQUANTIFIED;
+        e.note = cont ? "measured (ADAMI): 19-deep column -0.4..-7% (surface sinks 4-7 cm); 4-deep pool calm, "
+                        "dissipative. Shepard density re-init is the known fix for the sinking"
+                      : "measured (ADAMI): 19-deep column -1.3..-0.2%, energy +0.3%; 4-deep pool injects ~5% energy/10 s";
+        b.sources.push_back(e);
+    }
+
+    // 6. Walls.
+    {
+        const bool adami = p.wall_pressure == WallPressureMode::ADAMI;
+        ErrorSource e;
+        e.name = "wall pressure";
+        e.knob = "wall_pressure";
+        e.setting = adami ? "ADAMI (extrapolated from fluid + hydrostatic term)" : "MIRROR (copies the fluid particle)";
+        e.estimate = -1;
+        e.basis = ErrorBasis::UNQUANTIFIED;
+        e.note = adami ? "measured: removes the +11-16% still-water bias and ~90% of the energy injection of MIRROR"
+                       : "measured: +11-16% in still water, ~17% high in channels <= 5 particles wide";
+        b.sources.push_back(e);
+    }
+
+    // 7. Surface tension: matters when the Weber number We = rho U^2 L / sigma
+    //    is small. Leaving it out costs ~1/We. Auto turns the CSF model on only
+    //    when that exceeds the balanced share of the spatial error.
+    {
+        constexpr real kWaterSigma = 0.0728;  // N/m, water-air at 20 C
+        const real sigma_phys = p.auto_knobs.surface_tension ? kWaterSigma : std::max(p.surface_tension, real(0));
+        const real we = sigma_phys > 0 ? p.target_density * U * U * L / sigma_phys : 1e300;
+        std::string why;
+        if (p.auto_knobs.surface_tension) {
+            const bool needed = 1 / we > f * e_spatial;
+            p.surface_tension = needed ? kWaterSigma : 0;
+            why = needed ? ", on (Weber number small enough to matter)" : ", off (negligible at this scale)";
+        }
+        ErrorSource e;
+        e.name = "surface tension";
+        e.knob = "surface_tension";
+        e.setting = fmt("sigma %.4g N/m", p.surface_tension) + fmt(", Weber %.3g", we) + why;
+        e.automatic = p.auto_knobs.surface_tension;
+        if (p.surface_tension > 0) {
+            e.estimate = -1;
+            e.basis = ErrorBasis::UNQUANTIFIED;
+            e.note = "CSF (Morris 2000); measured +8% vs Laplace on a 12-spacing droplet, noisy below ~10 per radius";
+        } else {
+            e.estimate = 1 / we;
+            e.basis = ErrorBasis::THEORY;
+            e.note = "error of leaving it out ~ 1/Weber";
+        }
+        b.sources.push_back(e);
+    }
+
+    // 8. Floating point.
     {
         ErrorSource e;
         e.name = "floating point";
@@ -165,11 +260,8 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
         e.controlled = false;
         e.estimate = -1;
         e.basis = ErrorBasis::UNQUANTIFIED;
-        e.name = "free surface (kernel deficiency + p>=0 clamp)";
-        e.note = "measured: still-water surface rises ~0.6 spacing, energy +4%; fix: continuity density + delta-SPH";
-        b.sources.push_back(e);
-        e.name = "wall pressure (mirrored, not extrapolated)";
-        e.note = "measured: ~17% high in channels <= 5 particles wide; fix: Adami et al. 2012";
+        e.name = "uniform resolution (no adaptive particles)";
+        e.note = "all particles the same size; large domains pay full resolution everywhere";
         b.sources.push_back(e);
     }
 
@@ -197,7 +289,7 @@ std::string AccuracyBudget::report() const {
                   "  estimated total vs reality: >= %.3g%% (quantified sources only; provisional until calibrated)\n",
                   100 * total_estimate);
     o += line;
-    o += "  planned knobs: Verlet/RK4 integrator, delta-SPH + Adami walls, adaptive resolution, surface cohesion\n";
+    o += "  planned knobs: adaptive particle resolution\n";
     return o;
 }
 

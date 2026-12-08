@@ -120,12 +120,41 @@ const std::map<std::string, Setter>& setters() {
         {"tait_gamma", real_field(&SimParams::tait_gamma)},
         {"artificial_viscosity",
          auto_real_field(&SimParams::artificial_viscosity, &AutoKnobs::artificial_viscosity)},
+        {"delta_sph", auto_real_field(&SimParams::delta_sph, &AutoKnobs::delta_sph)},
+        {"surface_tension", auto_real_field(&SimParams::surface_tension, &AutoKnobs::surface_tension)},
+        {"density_mode",
+         [](SimParams& p, const std::string& v) {
+             const std::string t = trim(v);
+             if (t == "auto") { p.auto_knobs.density_mode = true; return true; }
+             if (t == "SUMMATION") { p.density_mode = DensityMode::SUMMATION; p.auto_knobs.density_mode = false; return true; }
+             if (t == "CONTINUITY") { p.density_mode = DensityMode::CONTINUITY; p.auto_knobs.density_mode = false; return true; }
+             return false;
+         }},
+        {"wall_pressure",
+         [](SimParams& p, const std::string& v) {
+             const std::string t = trim(v);
+             if (t == "MIRROR") { p.wall_pressure = WallPressureMode::MIRROR; return true; }
+             if (t == "ADAMI") { p.wall_pressure = WallPressureMode::ADAMI; return true; }
+             return false;
+         }},
+        {"integrator",
+         [](SimParams& p, const std::string& v) {
+             const std::string t = trim(v);
+             if (t == "auto") { p.auto_knobs.integrator = true; return true; }
+             Integrator it;
+             if (t == "SYMPLECTIC_EULER") it = Integrator::SYMPLECTIC_EULER;
+             else if (t == "VERLET") it = Integrator::VERLET;
+             else if (t == "RK4") it = Integrator::RK4;
+             else return false;
+             p.integrator = it;
+             p.auto_knobs.integrator = false;
+             return true;
+         }},
         {"balance_fraction", real_field(&SimParams::balance_fraction)},
         {"characteristic_speed", real_field(&SimParams::characteristic_speed)},
         {"error_spatial_coeff", model_field(&ErrorModelParams::spatial_coeff)},
         {"error_spatial_order", model_field(&ErrorModelParams::spatial_order)},
         {"error_time_coeff", model_field(&ErrorModelParams::time_coeff)},
-        {"error_time_order", model_field(&ErrorModelParams::time_order)},
         {"error_time_calibrated",
          [](SimParams& p, const std::string& v) { return parse_bool(v, p.error_model.time_calibrated); }},
         {"dampMultiplier", real_field(&SimParams::dampMultiplier)},
@@ -159,6 +188,19 @@ std::string fmt_real(real v) {
 }
 
 }  // namespace
+
+const char* to_string(Integrator it) {
+    switch (it) {
+        case Integrator::SYMPLECTIC_EULER: return "SYMPLECTIC_EULER";
+        case Integrator::VERLET: return "VERLET";
+        case Integrator::RK4: return "RK4";
+    }
+    return "?";
+}
+int integrator_order(Integrator it) {
+    return it == Integrator::RK4 ? 4 : it == Integrator::VERLET ? 2 : 1;
+}
+int integrator_evaluations(Integrator it) { return integrator_order(it); }  // 1, 2, 4
 
 bool set_param(SimParams& p, const std::string& key, const std::string& value, std::string* err) {
     if (trim(key) == "probe") {  // repeatable: each line adds one probe
@@ -228,12 +270,19 @@ std::string dump_params(const SimParams& p) {
       << "speed_of_sound = " << knob(p.auto_knobs.speed_of_sound, p.speed_of_sound) << "\n"
       << "tait_gamma = " << fmt_real(p.tait_gamma) << "\n"
       << "artificial_viscosity = " << knob(p.auto_knobs.artificial_viscosity, p.artificial_viscosity) << "\n"
+      << "density_mode = "
+      << (p.auto_knobs.density_mode ? "auto" : p.density_mode == DensityMode::CONTINUITY ? "CONTINUITY" : "SUMMATION")
+      << "\n"
+      << "delta_sph = " << knob(p.auto_knobs.delta_sph, p.delta_sph) << "\n"
+      << "wall_pressure = " << (p.wall_pressure == WallPressureMode::ADAMI ? "ADAMI" : "MIRROR") << "\n"
+      << "surface_tension = " << knob(p.auto_knobs.surface_tension, p.surface_tension) << "\n"
+      << "integrator = "
+      << (p.auto_knobs.integrator ? "auto" : to_string(p.integrator)) << "\n"
       << "balance_fraction = " << fmt_real(p.balance_fraction) << "\n"
       << "characteristic_speed = " << fmt_real(p.characteristic_speed) << "\n"
       << "error_spatial_coeff = " << fmt_real(p.error_model.spatial_coeff) << "\n"
       << "error_spatial_order = " << fmt_real(p.error_model.spatial_order) << "\n"
       << "error_time_coeff = " << fmt_real(p.error_model.time_coeff) << "\n"
-      << "error_time_order = " << fmt_real(p.error_model.time_order) << "\n"
       << "error_time_calibrated = " << (p.error_model.time_calibrated ? "true" : "false") << "\n"
       << "dampMultiplier = " << fmt_real(p.dampMultiplier) << "\n"
       << "xsph_epsilon = " << fmt_real(p.xsph_epsilon) << "\n"

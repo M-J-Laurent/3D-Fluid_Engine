@@ -142,9 +142,11 @@ void test_lattice_fill_whole_particles() {
 }
 
 void test_rest_density_calibrated() {
-    // A resting lattice has density rho0 everywhere except within h of the free
-    // surface, including particles right next to the walls (boundary particles).
+    // SUMMATION mode: a resting lattice has density rho0 everywhere except within
+    // h of the free surface, including particles right next to the walls.
     SimParams p;
+    p.density_mode = DensityMode::SUMMATION;
+    p.auto_knobs.density_mode = false;
     Solver s(p);
     s.generate_water();
     s.rebuild_neighbors();
@@ -167,20 +169,21 @@ void test_viscosity_matches_formula() {
     SimParams p;
     p.dynamic_viscosity = 0.5;
     p.artificial_viscosity = 0;
+    p.auto_knobs.artificial_viscosity = false;
     Solver s(p);
     const double m = s.particle_mass();
     s.add_particle({0, 0, 0}, {0, 0, 0}, m);
     s.add_particle({0.3, 0, 0}, {0, 2, 0}, m);
     s.rebuild_neighbors();
     s.compute_densities();
-    const double dt = 1e-3;
     const double rho_i = s.densities[0], rho_j = s.densities[1];
-    const double expected = dt * (p.dynamic_viscosity / rho_i) * m * 2.0 / rho_j * s.kernels().visc_laplacian(0.3);
-    s.apply_viscosity(dt);
-    CHECK_NEAR(s.velocities[0].y, expected, 1e-12 * std::fabs(expected) + 1e-15);
-    CHECK_NEAR(s.velocities[0].x, 0.0, 1e-15);
+    const double expected = (p.dynamic_viscosity / rho_i) * m * 2.0 / rho_j * s.kernels().visc_laplacian(0.3);
+    s.clear_derivatives();
+    s.add_viscous_acceleration();
+    CHECK_NEAR(s.accelerations[0].y, expected, 1e-12 * std::fabs(expected) + 1e-15);
+    CHECK_NEAR(s.accelerations[0].x, 0.0, 1e-15);
     // Equal masses and densities: momentum is conserved.
-    CHECK_NEAR(s.velocities[0].y + s.velocities[1].y, 2.0, 1e-12);
+    CHECK_NEAR(s.accelerations[0].y + s.accelerations[1].y, 0.0, 1e-12);
 }
 
 void test_hydrostatic_pressure() {
@@ -488,9 +491,54 @@ void test_accuracy_auto_knobs() {
     fine.order_of_inacuracy = 22;
     Solver uncal(fine);
     CHECK_NEAR(uncal.params().cfl_safety, 0.4, 1e-12);
+    CHECK(uncal.params().integrator == Integrator::SYMPLECTIC_EULER);
     fine.error_model.time_calibrated = true;
     Solver cal(fine);
-    CHECK(cal.params().cfl_safety < 0.4);
+    // Calibrated: a higher-order integrator at a big step beats Euler at a tiny one.
+    CHECK(cal.params().integrator != Integrator::SYMPLECTIC_EULER);
+    // ...unless the user pins Euler: then the step shrinks instead.
+    fine.integrator = Integrator::SYMPLECTIC_EULER;
+    fine.auto_knobs.integrator = false;
+    Solver pinned(fine);
+    CHECK(pinned.params().cfl_safety < 0.4);
+}
+
+void test_integrators_agree_and_converge() {
+    // A short dam-break-like slump: all three integrators must stay finite and
+    // agree closely at a small step; Verlet and RK4 must be closer to the
+    // RK4-at-half-step reference than Euler is.
+    auto run = [](Integrator it, double cfl) {
+        SimParams p;
+        p.order_of_inacuracy = 26;
+        p.boundary_dim = {1.0, 1.0, 0.5};
+        p.boundary_pos = {0, 0, 0};
+        p.fluid_dim = {0.5, 0.6, 0.5};
+        p.fluid_pos = {-0.25, -0.2, 0};
+        p.integrator = it;
+        p.auto_knobs.integrator = false;
+        p.cfl_safety = cfl;
+        p.auto_knobs.cfl_safety = false;
+        p.max_substeps = 100000;
+        Solver s(p);
+        s.generate_water();
+        RealtimeDriver d(s);
+        for (int f = 0; f < 12; ++f) d.tick(1.0 / 60);  // 0.2 s
+        return s.positions;
+    };
+    const auto ref = run(Integrator::RK4, 0.1);
+    auto err = [&](const std::vector<Vec3>& x) {
+        double e = 0;
+        for (size_t i = 0; i < x.size(); ++i) e = std::max(e, distance(x[i], ref[i]));
+        return e;
+    };
+    const double e_euler = err(run(Integrator::SYMPLECTIC_EULER, 0.2));
+    const double e_verlet = err(run(Integrator::VERLET, 0.2));
+    const double e_rk4 = err(run(Integrator::RK4, 0.2));
+    std::printf("  max position difference vs RK4(cfl 0.1) after 0.2 s: Euler %.3g m, Verlet %.3g m, RK4 %.3g m\n",
+                e_euler, e_verlet, e_rk4);
+    CHECK(std::isfinite(e_euler) && std::isfinite(e_verlet) && std::isfinite(e_rk4));
+    CHECK(e_verlet < e_euler);
+    CHECK(e_rk4 < e_euler);
 }
 
 void test_accuracy_budget_balanced() {
@@ -524,6 +572,49 @@ void test_accuracy_budget_balanced() {
     }
 }
 
+void test_surface_tension_laplace() {
+    // A spherical droplet (zero gravity, no walls). CSF force density is
+    // sigma * kappa * grad(c); integrated over the droplet, its inward radial
+    // part is sigma * (2/R) * 4 pi R^2 = 8 pi sigma R (Laplace's law). Every
+    // surface particle must be pulled inward, never pushed out.
+    SimParams p;
+    p.order_of_inacuracy = 26;
+    p.gravConstant = 0;
+    p.surface_tension = 5.0;  // large, so the CSF part dominates the check
+    p.auto_knobs.surface_tension = false;
+    Solver s(p);
+    const double sp = s.spec().particle_spacing;
+    const double R = 12 * sp;
+    for (int i = -14; i <= 14; ++i)
+        for (int j = -14; j <= 14; ++j)
+            for (int k = -14; k <= 14; ++k) {
+                const Vec3 x{i * sp, j * sp, k * sp};
+                if (x.length() <= R) s.add_particle(x, {}, s.particle_mass());
+            }
+    s.rebuild_neighbors();
+    s.compute_densities();
+    for (auto& d : s.densities) d = p.target_density;  // isolate CSF from the surface density deficit
+    s.clear_derivatives();
+    s.add_surface_tension_acceleration();
+    double inward = 0;
+    int outward_pushed = 0, active = 0;
+    for (int i = 0; i < s.num_of_particles(); ++i) {
+        const Vec3 a = s.accelerations[i];
+        if (a.length() == 0) continue;
+        ++active;
+        const double radial = a.dot(s.positions[i].normalized());
+        inward += -radial * s.masses[i];
+        if (radial > 0) ++outward_pushed;
+    }
+    const double expected = 8 * PI * p.surface_tension * R;
+    std::printf("  droplet R=%.3f m (%d particles, %d at the surface): inward force %.4g N, Laplace 8 pi sigma R = %.4g N (%.0f%%)\n",
+                R, s.num_of_particles(), active, inward, expected, 100 * inward / expected);
+    CHECK(active > 0);
+    CHECK(outward_pushed == 0);
+    // Measured +8% (curvature +20%, one-sided area -10%); guard against regressions.
+    CHECK_NEAR(inward / expected, 1.0, 0.2);
+}
+
 struct TestCase {
     const char* name;
     void (*fn)();
@@ -537,6 +628,8 @@ const TestCase kTests[] = {
     {"accuracy_dial_continuous", test_accuracy_dial_continuous},
     {"accuracy_auto_knobs", test_accuracy_auto_knobs},
     {"accuracy_budget_balanced", test_accuracy_budget_balanced},
+    {"integrators_agree_and_converge", test_integrators_agree_and_converge},
+    {"surface_tension_laplace", test_surface_tension_laplace},
     {"lattice_fill_whole_particles", test_lattice_fill_whole_particles},
     {"rest_density_calibrated", test_rest_density_calibrated},
     {"viscosity_matches_formula", test_viscosity_matches_formula},

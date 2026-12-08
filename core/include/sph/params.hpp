@@ -16,12 +16,36 @@ namespace sph {
 
 enum class SubstepMode { PERFORMANCE, QUALITY };
 
+// How particle density is obtained.
+//   SUMMATION:  rho_i = sum_j m_j W  (Fluid3D's method). Under-reads at a free
+//               surface (truncated kernel), so pressure must be clamped >= 0,
+//               which biases pressure upward and makes still water rise.
+//   CONTINUITY: rho evolves by d(rho)/dt = sum_j m_j v_ij . grad W (+ delta-SPH
+//               diffusion). No surface deficiency, so negative pressure is
+//               allowed. Standard in weakly-compressible SPH (e.g. DualSPHysics).
+enum class DensityMode { SUMMATION, CONTINUITY };
+
+// Pressure assigned to wall (boundary) particles.
+//   MIRROR: p_wall = p of the fluid particle being pushed (simple, biased in narrow gaps).
+//   ADAMI:  extrapolated from nearby fluid incl. the hydrostatic term (Adami et al. 2012).
+enum class WallPressureMode { MIRROR, ADAMI };
+
+// Time integrator. Order = how fast the time-step error shrinks with dt.
+//   SYMPLECTIC_EULER: 1st order, 1 force evaluation per step.
+//   VERLET:           2nd order kick-drift-kick, 2 evaluations per step.
+//   RK4:              4th order Runge-Kutta, 4 evaluations per step.
+enum class Integrator { SYMPLECTIC_EULER, VERLET, RK4 };
+
 // Which accuracy knobs are derived from the dial (`auto`, the default) rather
 // than set by hand. In a config: "speed_of_sound = auto" or a number (manual).
 struct AutoKnobs {
     bool speed_of_sound = true;
     bool cfl_safety = true;
     bool artificial_viscosity = true;
+    bool delta_sph = true;
+    bool integrator = true;
+    bool density_mode = true;
+    bool surface_tension = true;
 };
 
 // Calibration constants of the error models (see accuracy.hpp). The default
@@ -31,7 +55,7 @@ struct ErrorModelParams {
     real spatial_coeff = 2.5;   // e_spatial = C * (spacing / L)^p
     real spatial_order = 1.0;
     real time_coeff = 0.5;      // e_time = C * (U dt / spacing)^p; BOUND: dt study was below noise
-    real time_order = 1.0;      // symplectic Euler is first order
+    // (the order comes from the integrator: 1, 2 or 4)
     // Only a calibrated model may tighten the time step below its stability
     // value. An unproven bound would cost compute for an error never observed.
     // Set true once sph_study has measured C and p.
@@ -69,6 +93,19 @@ struct SimParams {
     // stabilizer for weakly-compressible SPH, separate from the physical mu
     // above. Typical 0.01-0.1. Lower is closer to inviscid real water.
     real artificial_viscosity = 0.05;
+    // Density treatment and its numerical diffusion (delta-SPH, Molteni & Colagrossi
+    // 2009, with the hydrostatic correction of Antuono 2012 / Fourtakas 2019).
+    // `auto` by default: the dial picks it (see balance_accuracy). Measured
+    // 2026-12-07 with ADAMI walls: SUMMATION is best in a well-resolved column
+    // (19 particles deep: -1.3..-0.2% pressure); CONTINUITY is best when coarse
+    // (4 particles deep: SUMMATION injects ~5% energy, CONTINUITY dissipates).
+    DensityMode density_mode = DensityMode::SUMMATION;
+    real delta_sph = 0.1;              // dimensionless; standard 0.1; 0 = off (`auto`)
+    WallPressureMode wall_pressure = WallPressureMode::ADAMI;
+    // Surface tension coefficient sigma [N/m] (water/air 0.0728), CSF model
+    // (Morris 2000). `auto` turns it on only when the Weber number says it matters.
+    real surface_tension = 0.0728;
+    Integrator integrator = Integrator::SYMPLECTIC_EULER;  // `auto` by default
     real dampMultiplier = 0.9;         // wall restitution
     real xsph_epsilon = 0.3;           // XSPH velocity smoothing (dimensionless)
     real gravConstant = 9.81;          // [m/s^2]
@@ -103,6 +140,10 @@ struct SimParams {
     uint64_t seed = 1;
     bool debug = false;
 };
+
+const char* to_string(Integrator it);
+int integrator_order(Integrator it);        // 1, 2, 4
+int integrator_evaluations(Integrator it);  // force evaluations per step: 1, 2, 4
 
 // Sets one field by its GDScript-style name from a string value.
 // Vec3 values are "x, y, z". Returns false if the key is unknown or the

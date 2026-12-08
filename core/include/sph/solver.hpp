@@ -8,13 +8,22 @@
 //   a_viscous  =  (mu/rho_i) sum_j m_j (v_j - v_i)/rho_j  lap W_visc
 //   + gravity, XSPH velocity smoothing, velocity clamp.
 //
-// Walls are boundary particles (Akinci et al. 2012 style): static particles
-// with effective mass m_b that count toward fluid density, and push back with
-// the fluid particle's own pressure:
-//   rho_i      += sum_b m_b W(r_ib)
-//   a_pressure += -sum_b m_b p_i/rho_i^2 grad W(r_ib)
+// Density: SUMMATION (above) or CONTINUITY, d(rho)/dt = sum_j m_j v_ij . grad W
+// + delta-SPH diffusion (hydrostatic-corrected). Optional CSF surface tension.
+//
+// Walls are boundary particles: static particles with mass m_b that count
+// toward fluid density and push back with a wall pressure p_b:
+//   ADAMI (default): p_b extrapolated from nearby fluid + hydrostatic term (Adami 2012)
+//   MIRROR:          p_b = p_i (the fluid particle's own pressure; biased)
+//   a_pressure += -sum_b m_b (p_i/rho_i^2 + p_b/rho_b^2) grad W(r_ib)
 //   a_viscous  +=  (mu/rho_i) sum_b m_b (0 - v_i)/rho_i lap W   (no-slip walls)
 // handle_bounds() reflection stays as a last-resort backstop only.
+//
+// Time integration: evaluate() computes every derivative at the current
+// state; SYMPLECTIC_EULER / VERLET / RK4 combine evaluations. In CONTINUITY
+// mode density must be advanced with the NEW (kicked) velocity: updating
+// rho and v from the same old state is forward Euler on the sound-wave
+// oscillator and always blows up.
 //
 // Units: m, s, kg, Pa. Particle mass is set so the rest lattice reproduces
 // rho0 exactly (see Solver::particle_mass()).
@@ -99,22 +108,26 @@ public:
     real smoothing_radius() const { return spec_.smoothing_radius; }
     const InteractionState& interaction() const { return interact_; }
 
-    // Mass of one particle of this fluid [kg]: rho0 / (kernel sum over the
-    // rest lattice), so a particle inside resting fluid has density exactly rho0.
-    // Differs from rho0*V by the kernel's discretization error (~0.4% at the
-    // default resolution). Without this, Tait would turn that error into a
-    // spurious pressure about as large as the hydrostatic pressure.
+    // Mass of one particle of this fluid [kg].
+    //   CONTINUITY: the physical rho0 * V.
+    //   SUMMATION:  rho0 / (kernel sum over the rest lattice), so a resting
+    //               particle reads exactly rho0 (differs from rho0*V by ~0.4%;
+    //               without it Tait turns that into a spurious pressure as
+    //               large as the hydrostatic one).
     real particle_mass() const { return particle_mass_; }
-    // Tait equation of state, clamped at 0 (no tension) [Pa].
+    // Tait equation of state [Pa]. Clamped at 0 only in SUMMATION mode (where
+    // the free surface under-reads density); CONTINUITY allows negative pressure.
     real pressure_from_density(real density) const;
+    // Inverse Tait: the density that has pressure p.
+    real density_from_pressure(real p) const;
     // Tait stiffness B = rho0 c^2 / gamma [Pa].
     real tait_B() const { return tait_B_; }
 
     // --- State: structure-of-arrays, indexed by particle id ---
     std::vector<Vec3> positions;
     std::vector<Vec3> velocities;
-    std::vector<real> densities;   // [kg/m^3]
-    std::vector<real> pressures;   // [Pa], from the last density pass
+    std::vector<real> densities;   // [kg/m^3]; a state variable in CONTINUITY mode
+    std::vector<real> pressures;   // [Pa], from the last evaluation
     std::vector<real> masses;  // per particle, to leave room for multi-fluid
     std::vector<Vec3> prev_positions;  // snapshot for render interpolation
     std::vector<Vec3> xsph_velocity_correction;
@@ -123,7 +136,14 @@ public:
     // --- Boundary (wall) particles: static ---
     std::vector<Vec3> boundary_positions;
     std::vector<real> boundary_masses;      // effective mass m_b [kg]
+    std::vector<real> boundary_pressures;   // [Pa] (ADAMI: extrapolated from the fluid; future hull loads)
+    std::vector<real> boundary_densities;   // [kg/m^3], from boundary_pressures
     NeighborList boundary_neighbors;        // per fluid particle: nearby boundary ids
+    NeighborList wall_fluid_neighbors;      // per boundary particle: nearby fluid ids (ADAMI)
+
+    // --- Derivatives from the last evaluate() (used by the integrators) ---
+    std::vector<Vec3> accelerations;   // dv/dt [m/s^2]
+    std::vector<real> density_rates;   // d(rho)/dt [kg/m^3/s] (CONTINUITY)
 
     // --- Sensor probes (sampled during simulation_step at each probe's rate) ---
     ProbeSet probes;
@@ -138,21 +158,36 @@ public:
     real time = 0;  // simulated seconds
     uint64_t step_count = 0;
 
+    // Computes every time derivative at the CURRENT state (positions,
+    // velocities, densities): neighbours, pressures, wall pressures,
+    // accelerations, density rates, XSPH. Changes no state, so the
+    // integrators can call it at any intermediate stage.
+    void evaluate();
+
     // Individual passes, public for testing and instrumentation.
     void rebuild_neighbors();
-    void compute_densities();
-    void apply_pressure(real dt);
-    void apply_viscosity(real dt);
+    void compute_densities();        // summation density (and pressures)
+    void compute_pressures();        // pressures from the current densities
+    void compute_wall_pressures();   // boundary_pressures/densities per wall_pressure mode
+    void clear_derivatives();
+    void add_pressure_acceleration();
+    void add_viscous_acceleration();  // physical mu + artificial viscosity
+    void add_surface_tension_acceleration();
+    void add_body_acceleration();     // gravity
+    void attract_repulse_particles();  // interaction force field (adds acceleration)
+    void compute_density_rates();     // continuity + delta-SPH
     void compute_xsph();
     void clamp_velocities();
-    void attract_repulse_particles(real dt);
-    void integrate(real dt);
 
     int find_closest_particle_to_ray(const Vec3& origin, const Vec3& dir) const;
 
 private:
     void sample_due_probes();
     void process_interaction_queue();
+    void step_symplectic_euler(real dt);
+    void step_verlet(real dt);
+    void step_rk4(real dt);
+    void finish_step();  // velocity clamp + wall backstop after any integrator
     void handle_bounds(int i);
     void resize_state(size_t n);
     real rand_range(real lo, real hi);
@@ -170,7 +205,10 @@ private:
     bool boundary_grid_dirty_ = true;
     InteractionQueue interaction_queue_;
     InteractionState interact_;
-    std::vector<Vec3> force_scratch_;
+    // Integrator scratch (saved state and stage derivatives).
+    std::vector<Vec3> x0_, v0_, kx_, kv_;
+    std::vector<real> rho0_, krho_;
+    std::vector<Vec3> surface_normals_;  // CSF colour gradient
     uint64_t rng_state_;
     real particle_mass_ = 0;
     real tait_B_ = 0;

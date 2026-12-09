@@ -38,6 +38,15 @@ enum class WallPressureMode { MIRROR, ADAMI };
 //              at level 1 and 11% at level 2. Kept for deeper levels / GPU.
 enum class AdaptiveSearch { LEVELED, BASE_GRID };
 
+// Pressure gradient where particle sizes change (adaptive resolution).
+//   SYMMETRIC:  the Monaghan form everywhere. Conserves momentum, but a uniform
+//               pressure gives a force wherever the particle concentration
+//               gradient isn't zero: across resolution interfaces it is not.
+//   CONSISTENT: blends in the difference form -(1/rho_i) sum V_j (p_j - p_i) L_i grad W
+//               (exact for constant and linear p) where neighbour sizes differ.
+//               Not momentum-conserving there. Needs particle shifting.
+enum class InterfacePressure { SYMMETRIC, CONSISTENT };
+
 // Time integrator. Order = how fast the time-step error shrinks with dt.
 //   SYMPLECTIC_EULER: 1st order, 1 force evaluation per step.
 //   VERLET:           2nd order kick-drift-kick, 2 evaluations per step.
@@ -65,6 +74,7 @@ struct AutoKnobs {
     bool density_mode = true;
     bool kernel_correction = true;
     bool surface_tension = true;
+    bool particle_shifting = true;
 };
 
 // Calibration constants of the error models (see accuracy.hpp). The default
@@ -137,6 +147,13 @@ struct SimParams {
     // gradient falls ~6% short on a lattice (+3.4% over-pressure at 1 m depth).
     // `auto` = on. Fades out smoothly at free surfaces (kernel coverage < 1).
     bool kernel_correction = true;
+    // Particle shifting (Lind et al. 2012; Sun et al. 2017 delta+-SPH): a small
+    // drift velocity  du_i = -A U h_i sum_j V_j [1 + R (W_ij/W(dx))^4] grad W_ij
+    // moves particles away from crowding toward a uniform distribution, so
+    // tensile clumping and voids can't build up. Tangential only at free
+    // surfaces. Continuity density follows the shifted motion (fixed masses,
+    // no mass flux). A = 0 is off; `auto` decides (see balance_accuracy).
+    real particle_shifting = 0;
     Integrator integrator = Integrator::SYMPLECTIC_EULER;  // `auto` by default
     real dampMultiplier = 0.9;         // wall restitution
     real xsph_epsilon = 0.3;           // XSPH velocity smoothing (dimensionless)
@@ -195,7 +212,11 @@ struct SimParams {
     int max_refine_level = 0;
     real refine_activity = 0;
     real coarsen_activity = 0;
+    // Resource bound for adaptive refinement: splits stop once the fluid has
+    // this many particles (0 = no limit; raise it for HPC runs).
+    int max_particles = 1000000;
     AdaptiveSearch adaptive_search = AdaptiveSearch::BASE_GRID;
+    InterfacePressure interface_pressure = InterfacePressure::SYMMETRIC;
 
     // --- Sensor probes (config: one "probe = ..." line each, repeatable) ---
     std::vector<ProbeSpec> probes;

@@ -30,8 +30,8 @@
     }
   ],
   "buildPresets": [
-    { "name": "debug", "configurePreset": "debug" },
-    { "name": "release", "configurePreset": "release" },
+    { "name": "debug", "configurePreset": "debug", "jobs": 6 },
+    { "name": "release", "configurePreset": "release", "jobs": 6 },
     { "name": "hpc", "configurePreset": "hpc" }
   ],
   "testPresets": [

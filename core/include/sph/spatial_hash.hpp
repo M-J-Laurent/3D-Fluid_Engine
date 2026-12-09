@@ -152,6 +152,11 @@ public:
     }
 
 private:
+    // Cell coordinates are clamped to +-2^30, never INT_MAX: the cell loops run
+    // `for (x = lo; x <= hi; ++x)`, and with hi = INT_MAX that ++x overflows,
+    // which at -O2 became an endless loop (a diverged run hung in
+    // merge_particles, 2026-12-09). 2^30 cells of 1 mm is still 1000 km.
+    static constexpr int32_t kMaxCell = 1 << 30;
     uint32_t bucket_of_level(const Int3& c, int lv) const {
         const uint32_t hsh = static_cast<uint32_t>(c.x) * 73856093u ^ static_cast<uint32_t>(c.y) * 19349663u ^
                              static_cast<uint32_t>(c.z) * 83492791u ^ static_cast<uint32_t>(lv) * 2654435761u;
@@ -160,8 +165,8 @@ private:
     static int32_t to_cell_with(real v, real inv) {
         const real c = std::floor(v * inv);
         if (!(c == c)) return 0;
-        if (c < -2147483647.0) return -2147483647;
-        if (c > 2147483647.0) return 2147483647;
+        if (c < -kMaxCell) return -kMaxCell;
+        if (c > kMaxCell) return kMaxCell;
         return static_cast<int32_t>(c);
     }
     bool leveled_ = false;
@@ -172,8 +177,8 @@ private:
     int32_t to_cell(real v) const {
         const real c = std::floor(v * inv_cell_size_);
         if (!(c == c)) return 0;  // NaN: park it; the solver reports non-finite state
-        if (c < -2147483647.0) return -2147483647;
-        if (c > 2147483647.0) return 2147483647;
+        if (c < -kMaxCell) return -kMaxCell;
+        if (c > kMaxCell) return kMaxCell;
         return static_cast<int32_t>(c);
     }
 

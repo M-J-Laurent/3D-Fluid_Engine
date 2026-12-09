@@ -1,4 +1,4 @@
-// sph_run: headless SPH runner for local runs and HPC batch jobs.
+﻿// sph_run: headless SPH runner for local runs and HPC batch jobs.
 //
 //   sph_run --config configs/default.cfg --frames 600 --out runs/test --every 10
 //
@@ -7,6 +7,7 @@
 // config (params.cfg), per-frame stats (stats.csv) and particle snapshots
 // (frame_XXXXXX.csv). Exit code: 0 ok, 1 usage/config error, 2 non-finite state.
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -16,6 +17,7 @@
 #include <string>
 
 #include "sph/calibration.hpp"
+#include "sph/runtime.hpp"
 #include "sph/io.hpp"
 #include "sph/params.hpp"
 #include "sph/solver.hpp"
@@ -37,7 +39,8 @@ void usage() {
         "  --out DIR          write params.cfg, stats.csv and particle frames to DIR\n"
         "  --every K          write a particle frame every K frames (default 1; 0 = none)\n"
         "  --log-every K      print a stats line every K frames (default physics_hz)\n"
-        "  --threads N        OpenMP threads (default: all)\n"
+        "  --threads N        OpenMP threads (default: OMP_NUM_THREADS, else all but 2)\n"
+        "  --priority P       low (default: keeps the desktop responsive) | normal\n"
         "  --dump-params      print the effective parameters and exit\n"
         "  --accuracy         print the accuracy dial's error budget (auto knobs resolved) and exit\n"
         "  --quiet            only print the summary\n");
@@ -52,6 +55,8 @@ int main(int argc, char** argv) {
     long long log_every = -1;
     std::string out_dir;
     bool quiet = false, dump = false, accuracy_only = false;
+    int threads_requested = 0;
+    bool low_priority = true;
     std::string err;
 
     for (int a = 1; a < argc; ++a) {
@@ -77,20 +82,20 @@ int main(int argc, char** argv) {
         else if (arg == "--out") out_dir = next("--out");
         else if (arg == "--every") every = std::atoll(next("--every").c_str());
         else if (arg == "--log-every") log_every = std::atoll(next("--log-every").c_str());
-        else if (arg == "--threads") {
-            int t = std::atoi(next("--threads").c_str());
-#ifdef _OPENMP
-            if (t > 0) omp_set_num_threads(t);
-#else
-            (void)t;
-#endif
+        else if (arg == "--threads") threads_requested = std::atoi(next("--threads").c_str());
+        else if (arg == "--priority") {
+            const std::string v = next("--priority");
+            if (v != "low" && v != "normal") { std::fprintf(stderr, "--priority expects low|normal\n"); return 1; }
+            low_priority = v == "low";
         } else if (arg == "--dump-params") dump = true;
         else if (arg == "--accuracy") accuracy_only = true;
         else if (arg == "--quiet") quiet = true;
         else { std::fprintf(stderr, "unknown option '%s'\n", arg.c_str()); usage(); return 1; }
     }
 
+    const std::string runtime = sph::apply_runtime_defaults(threads_requested, low_priority);
     if (dump) { std::fputs(sph::dump_params(params).c_str(), stdout); return 0; }
+    if (!quiet) std::printf("runtime: %s\n", runtime.c_str());
     if (log_every < 0) log_every = params.physics_hz;
 
     // Measure this machine / this scene and plan the knobs for balance_mode.
@@ -159,17 +164,34 @@ int main(int argc, char** argv) {
     sph::SimStats s = solver.compute_stats();
     const double e0 = s.kinetic_energy + s.potential_energy + s.internal_energy;
     const double top0 = s.top_y;
+    // Divergence: the velocity clamp is a safety net that must stay idle (it
+    // breaks the integrators). Firing for half a second of sim time means the
+    // run has left its valid regime: stop and say so instead of grinding on.
+    const long long diverge_frames = std::max(1, params.physics_hz / 2);
+    long long clamp_streak = 0, clamps_before = solver.total_clamp_hits;
     for (long long f = 1; f <= frames; ++f) {
         const int sub = driver.tick(frame_dt);
         total_substeps += sub;
         s = solver.compute_stats();
         const std::string row = sph::stats_csv_row(f, solver.time, sub, driver.cfl_ratio, s);
         if (stats_file) stats_file << row << "\n";
-        if (!quiet && log_every > 0 && (f % log_every == 0 || f == frames)) std::printf("%s\n", row.c_str());
+        if (!quiet && log_every > 0 && (f % log_every == 0 || f == frames)) {
+            std::printf("%s\n", row.c_str());
+            std::fflush(stdout);  // a killed run keeps its log
+        }
         if (!write_frame(f)) return 1;
         if (s.non_finite > 0) {
             std::fprintf(stderr, "non-finite state at frame %lld (%d particles), stopping\n", f, s.non_finite);
             return 2;
+        }
+        clamp_streak = solver.total_clamp_hits > clamps_before ? clamp_streak + 1 : 0;
+        clamps_before = solver.total_clamp_hits;
+        if (clamp_streak >= diverge_frames) {
+            std::fprintf(stderr,
+                         "DIVERGED at frame %lld (t = %.4g s): the velocity clamp fired every frame for %lld frames "
+                         "(max speed %.3g m/s, KE %.4g J); stopping\n",
+                         f, solver.time, clamp_streak, s.max_speed, s.kinetic_energy);
+            return 3;
         }
     }
     const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();

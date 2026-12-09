@@ -229,6 +229,22 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
         b.sources.push_back(e);
     }
 
+    // 6c. Particle disorder: shifting keeps the distribution near-uniform, the
+    //     condition every SPH consistency estimate above assumes.
+    {
+        if (p.auto_knobs.particle_shifting) p.particle_shifting = 0;  // PROVISIONAL until measured
+        ErrorSource e;
+        e.name = "particle disorder";
+        e.knob = "particle_shifting";
+        e.setting = p.particle_shifting > 0 ? fmt("on, A = %.3g (delta+-SPH form)", p.particle_shifting)
+                                            : std::string("off");
+        e.automatic = p.auto_knobs.particle_shifting;
+        e.estimate = -1;
+        e.basis = ErrorBasis::UNQUANTIFIED;
+        e.note = "needed for the consistent pressure gradient at resolution interfaces";
+        b.sources.push_back(e);
+    }
+
     // 7. Surface tension: matters when the Weber number We = rho U^2 L / sigma
     //    is small. Leaving it out costs ~1/We. Auto turns the CSF model on only
     //    when that exceeds the balanced share of the spatial error.

@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "sph/io.hpp"
+#include "sph/runtime.hpp"
 #include "sph/params.hpp"
 #include "sph/solver.hpp"
 
@@ -56,7 +57,8 @@ void usage() {
         "usage: sph_study --config FILE --vary KEY=v1,v2,... [options]\n"
         "  --set KEY=VALUE   fixed override (repeatable)\n"
         "  --frames N        frames per run (default 240 = 4 s at 60 Hz)\n"
-        "  --threads N       OpenMP threads\n"
+        "  --threads N       OpenMP threads (default: OMP_NUM_THREADS, else all but 2)\n"
+        "  --priority P      low (default: keeps the desktop responsive) | normal\n"
         "  --out FILE        also write the table as CSV\n"
         "The config needs at least one probe; give probes a reference (ref=hydrostatic or\n"
         "ref_pressure=...) to measure error against theory/experiment, and start= to skip settling.");
@@ -92,6 +94,8 @@ int main(int argc, char** argv) {
     std::string vary_key, out_csv, err;
     std::vector<std::string> values;
     long long frames = 240;
+    int threads_requested = 0;
+    bool low_priority = true;
 
     for (int a = 1; a < argc; ++a) {
         std::string arg = argv[a];
@@ -117,15 +121,14 @@ int main(int argc, char** argv) {
             values = split(kv.substr(eq + 1), ',');
         } else if (arg == "--frames") frames = std::atoll(next().c_str());
         else if (arg == "--out") out_csv = next();
-        else if (arg == "--threads") {
-            int t = std::atoi(next().c_str());
-#ifdef _OPENMP
-            if (t > 0) omp_set_num_threads(t);
-#else
-            (void)t;
-#endif
+        else if (arg == "--threads") threads_requested = std::atoi(next().c_str());
+        else if (arg == "--priority") {
+            const std::string v = next();
+            if (v != "low" && v != "normal") { std::fprintf(stderr, "--priority expects low|normal\n"); return 1; }
+            low_priority = v == "low";
         } else { std::fprintf(stderr, "unknown option '%s'\n", arg.c_str()); usage(); return 1; }
     }
+    std::printf("runtime: %s\n", sph::apply_runtime_defaults(threads_requested, low_priority).c_str());
     if (vary_key.empty() || values.size() < 2) { usage(); return 1; }
     if (base.probes.empty()) { std::fprintf(stderr, "the config has no probes to measure\n"); return 1; }
 

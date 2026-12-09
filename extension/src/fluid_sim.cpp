@@ -15,6 +15,7 @@
 
 #include "sph/calibration.hpp"
 #include "sph/params.hpp"
+#include "sph/runtime.hpp"
 
 namespace godot {
 
@@ -49,6 +50,9 @@ FluidSim::~FluidSim() = default;
 
 void FluidSim::_ready() {
     if (Engine::get_singleton()->is_editor_hint()) return;  // never simulate inside the editor
+    // Leave 2 hardware threads for Godot's main/render threads and the desktop
+    // (all threads froze the laptop, 2026-12-09). Normal priority: Godot draws.
+    UtilityFunctions::print("FluidSim runtime: ", sph::apply_runtime_defaults(0, false).c_str());
     build_solver();
     build_visuals();
 }

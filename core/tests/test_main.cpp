@@ -1,4 +1,4 @@
-// Core test suite. Dependency-free: `sph_tests` runs everything and
+﻿// Core test suite. Dependency-free: `sph_tests` runs everything and
 // `sph_tests <name>` runs one test (each is registered with CTest separately).
 
 #include <algorithm>
@@ -7,6 +7,7 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <random>
 #include <set>
 #include <string>
@@ -14,6 +15,7 @@
 #include <vector>
 
 #include "sph/calibration.hpp"
+#include "sph/runtime.hpp"
 #include "sph/kernels.hpp"
 #include "sph/neighbors.hpp"
 #include "sph/params.hpp"
@@ -79,7 +81,7 @@ void test_kernel_spiky_gradient() {
 }
 
 void test_kernel_viscosity_laplacian() {
-    // Müller viscosity kernel; visc_laplacian must equal its 3D Laplacian W'' + 2W'/r.
+    // MÃ¼ller viscosity kernel; visc_laplacian must equal its 3D Laplacian W'' + 2W'/r.
     const double h = 0.77;
     KernelSet k(h);
     auto W = [&](double r) {
@@ -785,6 +787,19 @@ void test_variable_h_neighbors() {
     for (const auto& [i, j] : pairs) CHECK(pairs.count({j, i}) == 1);  // symmetric
 }
 
+void test_hash_extreme_positions() {
+    // A diverged particle (huge or infinite position) must not hang the cell
+    // loops: cells clamp to +-2^30, so ++x can never overflow (it hung a run).
+    const double inf = std::numeric_limits<double>::infinity();
+    std::vector<Vec3> pts = {{0, 0, 0}, {1e300, -1e300, 0}, {inf, inf, -inf}, {2e9, 0, 0}};
+    SpatialHash hash;
+    hash.build(pts, 0.1);
+    int found = 0;
+    for (const auto& p : pts) hash.for_each_near(p, 0.5, pts, [&](int32_t) { ++found; });
+    CHECK(found >= 1);  // reached: every query terminated
+    hash.for_each_in_aabb({-1, -1, -1}, {1, 1, 1}, pts, [&](int32_t) {});
+}
+
 void test_leveled_neighbors() {
     // The level-keyed hash must give exactly the brute-force variable-h lists,
     // including h that differs inside one level (relaxing children), and the
@@ -988,6 +1003,7 @@ const TestCase kTests[] = {
     {"integrator_orders", test_integrator_orders},
     {"variable_h_neighbors", test_variable_h_neighbors},
     {"leveled_neighbors", test_leveled_neighbors},
+    {"hash_extreme_positions", test_hash_extreme_positions},
     {"split_merge_conservation", test_split_merge_conservation},
     {"time_error_measurement", test_time_error_measurement},
     {"planner_meets_goals", test_planner_meets_goals},
@@ -1016,6 +1032,7 @@ const TestCase kTests[] = {
 }  // namespace
 
 int main(int argc, char** argv) {
+    std::printf("runtime: %s\n", apply_runtime_defaults(0, true).c_str());
     const char* only = argc > 1 ? argv[1] : nullptr;
     int ran = 0;
     for (const auto& t : kTests) {

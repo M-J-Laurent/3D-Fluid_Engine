@@ -122,6 +122,7 @@ const std::map<std::string, Setter>& setters() {
          auto_real_field(&SimParams::artificial_viscosity, &AutoKnobs::artificial_viscosity)},
         {"delta_sph", auto_real_field(&SimParams::delta_sph, &AutoKnobs::delta_sph)},
         {"surface_tension", auto_real_field(&SimParams::surface_tension, &AutoKnobs::surface_tension)},
+        {"particle_shifting", auto_real_field(&SimParams::particle_shifting, &AutoKnobs::particle_shifting)},
         {"kernel_correction",
          [](SimParams& p, const std::string& v) {
              if (trim(v) == "auto") { p.auto_knobs.kernel_correction = true; return true; }
@@ -142,6 +143,13 @@ const std::map<std::string, Setter>& setters() {
              const std::string t = trim(v);
              if (t == "MIRROR") { p.wall_pressure = WallPressureMode::MIRROR; return true; }
              if (t == "ADAMI") { p.wall_pressure = WallPressureMode::ADAMI; return true; }
+             return false;
+         }},
+        {"interface_pressure",
+         [](SimParams& p, const std::string& v) {
+             const std::string t = trim(v);
+             if (t == "SYMMETRIC") { p.interface_pressure = InterfacePressure::SYMMETRIC; return true; }
+             if (t == "CONSISTENT") { p.interface_pressure = InterfacePressure::CONSISTENT; return true; }
              return false;
          }},
         {"adaptive_search",
@@ -183,6 +191,7 @@ const std::map<std::string, Setter>& setters() {
         {"calibrate_time_error", bool_field(&SimParams::calibrate_time_error)},
         {"time_calibration_horizon", real_field(&SimParams::time_calibration_horizon)},
         {"max_refine_level", int_field(&SimParams::max_refine_level)},
+        {"max_particles", int_field(&SimParams::max_particles)},
         {"refine_activity", real_field(&SimParams::refine_activity)},
         {"coarsen_activity", real_field(&SimParams::coarsen_activity)},
         {"balance_fraction", real_field(&SimParams::balance_fraction)},
@@ -354,6 +363,7 @@ std::string dump_params(const SimParams& p) {
       << "surface_tension = " << knob(p.auto_knobs.surface_tension, p.surface_tension) << "\n"
       << "kernel_correction = "
       << (p.auto_knobs.kernel_correction ? "auto" : (p.kernel_correction ? "true" : "false")) << "\n"
+      << "particle_shifting = " << knob(p.auto_knobs.particle_shifting, p.particle_shifting) << "\n"
       << "integrator = "
       << (p.auto_knobs.integrator ? "auto" : to_string(p.integrator)) << "\n"
       << "balance_mode = " << to_string(p.balance_mode) << "\n"
@@ -391,9 +401,12 @@ std::string dump_params(const SimParams& p) {
       << "seed = " << p.seed << "\n"
       << "debug = " << (p.debug ? "true" : "false") << "\n";
     o << "max_refine_level = " << p.max_refine_level << "\n"
+      << "max_particles = " << p.max_particles << "\n"
       << "refine_activity = " << fmt_real(p.refine_activity) << "\n"
       << "coarsen_activity = " << fmt_real(p.coarsen_activity) << "\n"
-      << "adaptive_search = " << (p.adaptive_search == AdaptiveSearch::LEVELED ? "LEVELED" : "BASE_GRID") << "\n";
+      << "adaptive_search = " << (p.adaptive_search == AdaptiveSearch::LEVELED ? "LEVELED" : "BASE_GRID") << "\n"
+      << "interface_pressure = "
+      << (p.interface_pressure == InterfacePressure::CONSISTENT ? "CONSISTENT" : "SYMMETRIC") << "\n";
     for (const auto& r : p.refine_regions)
         o << "refine = " << fmt_real(r.lo.x) << " " << fmt_real(r.lo.y) << " " << fmt_real(r.lo.z) << " "
           << fmt_real(r.hi.x) << " " << fmt_real(r.hi.y) << " " << fmt_real(r.hi.z) << " level=" << r.level << "\n";

@@ -167,6 +167,7 @@ public:
     // Split one particle into 8 / merge 8 into 1 (public for tests).
     void split_particle(int i);
     long long total_splits = 0, total_merges = 0;
+    long long total_capped_splits = 0;  // splits refused by params.max_particles
     real merge_kinetic_energy_loss = 0;  // [J] KE removed by merging (momentum is conserved, KE can't be)
     // Velocity-gradient activity |grad v| h / U per particle, from the last evaluate().
     const std::vector<real>& activity() const { return activity_; }
@@ -232,7 +233,9 @@ public:
     void compute_kernel_correction();  // L_i matrices (Bonet & Lok); identity when off
     // Per-particle correction matrix from the last evaluate() (identity = none).
     const std::vector<Mat3>& kernel_correction() const { return kernel_correction_; }
-    void compute_xsph();
+    void compute_xsph();               // drift correction = XSPH + shifting_velocity_
+    void compute_particle_shifting();  // shifting_velocity_ at the current positions
+    const std::vector<Vec3>& shifting_velocity() const { return shifting_velocity_; }
     void clamp_velocities();
 
     int find_closest_particle_to_ray(const Vec3& origin, const Vec3& dir) const;
@@ -275,6 +278,9 @@ private:
     std::vector<real> rho0_, krho_;
     std::vector<Vec3> surface_normals_;  // CSF colour gradient
     std::vector<Mat3> kernel_correction_;
+    std::vector<Vec3> shifting_velocity_;  // per fluid particle, from the last evaluate()
+    std::vector<Vec3> shifting_normal_;    // concentration gradient (scratch)
+    std::vector<real> surface_weight_;     // 1 on the free surface, 0 inside (scratch)
     std::vector<real> activity_;
     std::vector<char> merge_wanted_;
     std::vector<real> boundary_h_;  // smoothing length per wall particle (base level)

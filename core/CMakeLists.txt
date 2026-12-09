@@ -9,6 +9,7 @@ add_library(sph_core_obj OBJECT
   src/neighbors.cpp
   src/params.cpp
   src/probes.cpp
+  src/runtime.cpp
   src/spatial_hash.cpp
   src/solver.cpp
 )

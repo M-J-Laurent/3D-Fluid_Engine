@@ -6,6 +6,9 @@
 #include <cstdio>
 #include <limits>
 #include <tuple>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 namespace sph {
 
@@ -209,6 +212,168 @@ void Solver::clear_boundary() {
     boundary_neighbors = {};
     wall_fluid_neighbors = {};
     boundary_hash_ = SpatialHash{};
+    bodies_.clear();
+    boundary_body_.clear();
+    boundary_velocities_.clear();
+    boundary_accels_.clear();
+}
+
+int Solver::body_index(const std::string& name) const {
+    for (size_t k = 0; k < bodies_.size(); ++k)
+        if (bodies_[k].spec.name == name) return static_cast<int>(k);
+    return -1;
+}
+
+void Solver::add_bodies_to_boundary(int layers) {
+    // Each body is sampled on the fluid lattice (so fluid and body particles
+    // tile space exactly, like the container walls): every lattice point inside
+    // the body down to `layers` spacings deep. Near refine regions (and for
+    // moving bodies, everywhere up to max_refine_level) the body also gets one
+    // particle set per finer level, like the per-level walls.
+    bodies_.clear();
+    if (params_.bodies.empty()) return;
+    const real s = spec_.particle_spacing;
+    const Vec3 o = lattice_origin();
+    const real thickness = layers * s;
+    for (const BodySpec& spec : params_.bodies) {
+        if (static_cast<int>(bodies_.size()) >= kMaxBodies) {
+            std::fprintf(stderr, "more than %d bodies: '%s' and later ones ignored\n", kMaxBodies, spec.name.c_str());
+            break;
+        }
+        Body b;
+        b.spec = spec;
+        b.stats_start = params_.body_stats_start;
+        b.x = spec.center;
+        b.mass = spec.density * body_volume(spec);
+        b.inertia_body = body_unit_inertia(spec) * b.mass;
+        b.v = prescribed_velocity(spec, 0);
+        b.first = boundary_positions.size();
+        const Vec3 e = body_half_extent(spec);
+        long long lo[3], hi[3];
+        for (int a = 0; a < 3; ++a) {
+            lo[a] = static_cast<long long>(std::floor((spec.center[a] - e[a] - o[a]) / s)) - 1;
+            hi[a] = static_cast<long long>(std::ceil((spec.center[a] + e[a] - o[a]) / s)) + 1;
+        }
+        const bool moving = spec.motion != BodyMotion::FIXED;
+        for (long long ix = lo[0]; ix <= hi[0]; ++ix)
+            for (long long iy = lo[1]; iy <= hi[1]; ++iy)
+                for (long long iz = lo[2]; iz <= hi[2]; ++iz) {
+                    const Vec3 x = o + Vec3{ix * s, iy * s, iz * s};
+                    const int L = moving ? params_.max_refine_level : wall_level_at(x, wall_refine_margin(layers));
+                    for (int l = 0; l <= L; ++l) {
+                        const int k = 1 << l;
+                        for (int a = 0; a < k; ++a)
+                            for (int c = 0; c < k; ++c)
+                                for (int f = 0; f < k; ++f) {
+                                    const Vec3 off = l == 0 ? Vec3{}
+                                                            : Vec3{(a + 0.5) / k - 0.5, (c + 0.5) / k - 0.5, (f + 0.5) / k - 0.5} * s;
+                                    const Vec3 p = x + off;
+                                    const real depth = body_depth(spec, p - spec.center);
+                                    if (!(depth > 0) || depth > thickness) continue;
+                                    boundary_positions.push_back(p);
+                                    boundary_masses.push_back(particle_mass_ / (k * k * k));
+                                    boundary_levels_.push_back(static_cast<uint8_t>(l));
+                                    boundary_body_.push_back(static_cast<int16_t>(bodies_.size()));
+                                    boundary_velocities_.push_back(b.v);
+                                    boundary_accels_.push_back(Vec3{});
+                                    b.local.push_back(p - spec.center);
+                                }
+                    }
+                }
+        b.count = boundary_positions.size() - b.first;
+        // Reference point = centroid of the volume the body actually displaces
+        // (all base lattice cells inside it, not just the sampled shell). With
+        // the nominal centre a lattice-sampled box showed a spurious 15 N m
+        // hydrostatic torque.
+        Vec3 csum{};
+        long long cells = 0;
+        for (long long ix = lo[0]; ix <= hi[0]; ++ix)
+            for (long long iy = lo[1]; iy <= hi[1]; ++iy)
+                for (long long iz = lo[2]; iz <= hi[2]; ++iz) {
+                    const Vec3 x = o + Vec3{ix * s, iy * s, iz * s};
+                    if (body_depth(spec, x - spec.center) > 0) {
+                        csum += x;
+                        ++cells;
+                    }
+                }
+        if (cells > 0) {
+            b.x = csum / static_cast<real>(cells);
+            for (Vec3& l : b.local) l += spec.center - b.x;
+        }
+        bodies_.push_back(std::move(b));
+    }
+}
+
+void Solver::place_body_particles(Body& b) {
+    for (size_t k = 0; k < b.count; ++k) {
+        const size_t idx = b.first + k;
+        const Vec3 r = b.R * b.local[k];
+        boundary_positions[idx] = b.x + r;
+        boundary_velocities_[idx] = b.v + cross(b.w, r);
+        boundary_accels_[idx] = b.a + cross(b.w, cross(b.w, r));
+    }
+}
+
+void Solver::update_bodies(real dt) {
+    // Rigid motion, advanced once per step AFTER the fluid step with the
+    // forces of the last evaluation (a first-order fluid/body splitting).
+    // PRESCRIBED: the towing profile. FREE: Newton-Euler with gravity.
+    const Vec3 g{0, -params_.gravConstant, 0};
+    for (Body& b : bodies_) {
+        const Vec3 F = b.force_pressure + b.force_viscous;
+        if (time >= b.stats_start) {
+            b.force_sum += F * dt;
+            b.torque_sum += b.torque * dt;
+            b.avg_time += dt;
+        }
+        if (b.spec.motion == BodyMotion::FIXED) continue;
+        if (b.spec.motion == BodyMotion::PRESCRIBED) {
+            const Vec3 v1 = prescribed_velocity(b.spec, time + dt);
+            b.x += (b.v + v1) * (0.5 * dt);
+            b.v = v1;
+            b.a = prescribed_acceleration(b.spec, time + dt);
+        } else {  // FREE
+            b.a = F / b.mass + g;
+            b.v += b.a * dt;
+            b.x += b.v * dt;
+            // Euler's equations in the world frame: I_w = R I_b R^T.
+            const Mat3 Iw = b.R * b.inertia_body * b.R.transposed();
+            Mat3 Iinv;
+            if (Iw.inverse(&Iinv, 1e-300)) b.w += Iinv * (b.torque - cross(b.w, Iw * b.w)) * dt;
+            // R <- exp([w dt]) R (Rodrigues), then re-orthonormalize.
+            const real ang = b.w.length() * dt;
+            if (ang > 0) {
+                const Vec3 k = b.w.normalized();
+                Mat3 Kx;
+                Kx.m[0][1] = -k.z; Kx.m[0][2] = k.y;
+                Kx.m[1][0] = k.z;  Kx.m[1][2] = -k.x;
+                Kx.m[2][0] = -k.y; Kx.m[2][1] = k.x;
+                const Mat3 rot = Mat3::identity() + Kx * std::sin(ang) + (Kx * Kx) * (1 - std::cos(ang));
+                b.R = rot * b.R;
+                Vec3 c0{b.R.m[0][0], b.R.m[1][0], b.R.m[2][0]}, c1{b.R.m[0][1], b.R.m[1][1], b.R.m[2][1]};
+                c0 = c0.normalized();
+                c1 = (c1 - c0 * c0.dot(c1)).normalized();
+                const Vec3 c2 = cross(c0, c1);
+                for (int r = 0; r < 3; ++r) { b.R.m[r][0] = c0[r]; b.R.m[r][1] = c1[r]; b.R.m[r][2] = c2[r]; }
+            }
+        }
+        place_body_particles(b);
+        boundary_moved_ = true;
+    }
+}
+
+void Solver::collect_body_forces() {
+    const size_t nb = bodies_.size();
+    for (size_t k = 0; k < nb; ++k) {
+        Body& b = bodies_[k];
+        b.force_pressure = b.force_viscous = b.torque = Vec3{};
+        for (int t = 0; t < body_threads_; ++t) {
+            const size_t base = (static_cast<size_t>(t) * nb + k) * 3;
+            b.force_pressure += body_tls_[base];
+            b.force_viscous += body_tls_[base + 1];
+            b.torque += body_tls_[base + 2];
+        }
+    }
 }
 
 real Solver::wall_refine_margin(int layers) const {
@@ -289,8 +454,15 @@ void Solver::build_container_walls(int layers) {
     boundary_hash_.adopt_sorted_order();
     boundary_pressures.assign(boundary_positions.size(), 0);
     boundary_densities.assign(boundary_positions.size(), params_.target_density);
+    boundary_body_.assign(boundary_positions.size(), -1);
+    boundary_velocities_.assign(boundary_positions.size(), Vec3{});
+    boundary_accels_.assign(boundary_positions.size(), Vec3{});
+    add_bodies_to_boundary(layers);
+    boundary_pressures.assign(boundary_positions.size(), 0);
+    boundary_densities.assign(boundary_positions.size(), params_.target_density);
     boundary_h_.resize(boundary_positions.size());
     for (size_t b = 0; b < boundary_h_.size(); ++b) boundary_h_[b] = smoothing_length_of_level(boundary_levels_[b]);
+    if (!bodies_.empty()) boundary_hash_.build(boundary_positions, spec_.smoothing_radius);  // walls stay packed first
 }
 
 void Solver::generate_water() {
@@ -329,9 +501,13 @@ void Solver::generate_water() {
         for (long long iy = first[1]; iy <= last[1]; ++iy)
             for (long long iz = first[2]; iz <= last[2]; ++iz) {
                 Vec3 p = o + Vec3{ix * s, iy * s, iz * s};
+                bool solid = false;  // the lattice cell belongs to a body
+                for (const BodySpec& b : params_.bodies) solid = solid || body_depth(b, p - b.center) > 0;
+                if (solid) continue;
                 p += Vec3{rand_range(-jitter, jitter), rand_range(-jitter, jitter), rand_range(-jitter, jitter)};
                 positions[idx++] = p;
             }
+    resize_state(static_cast<size_t>(idx));
 
     for (size_t i = 0; i < positions.size(); ++i) {
         velocities[i] = {};
@@ -363,6 +539,7 @@ void Solver::simulation_step(real dt) {
         case Integrator::RK4: step_rk4(dt); break;
     }
     finish_step();
+    if (!bodies_.empty()) update_bodies(dt);
     time += dt;
     ++step_count;
 }
@@ -383,6 +560,7 @@ void Solver::evaluate() {
     attract_repulse_particles();
     if (params_.density_mode == DensityMode::CONTINUITY) compute_density_rates();
     compute_xsph();
+    if (!bodies_.empty()) collect_body_forces();
 }
 
 // 1st order symplectic Euler: kick v with a(x, rho), then advance x AND rho
@@ -528,6 +706,10 @@ void Solver::rebuild_neighbors() {
     } else {
         build_neighbor_lists(fluid_hash_, positions, h0, neighbors);
     }
+    if (boundary_moved_) {  // moving bodies: re-hash the boundary set (walls stay packed first)
+        boundary_hash_.build(boundary_positions, h0);
+        boundary_moved_ = false;
+    }
     if (boundary_positions.empty()) {
         boundary_neighbors.neighbor_indices.clear();
         boundary_neighbors.neighbor_offsets.assign(positions.size() + 1, 0);
@@ -622,7 +804,9 @@ void Solver::compute_wall_pressures() {
             sp += pressures[f] * w;
             srx += (xb - positions[f]) * (densities[f] * w);
         }
-        real p = sw > 0 ? (sp + g.dot(srx)) / sw : 0;
+        // Moving body particles: (g - a_b) instead of g (Adami 2012).
+        const Vec3 gb = boundary_accels_.empty() ? g : g - boundary_accels_[b];
+        real p = sw > 0 ? (sp + gb.dot(srx)) / sw : 0;
         if (clamp) p = std::max(p, real(0));
         boundary_pressures[b] = p;
         boundary_densities[b] = density_from_pressure(p);
@@ -632,6 +816,12 @@ void Solver::compute_wall_pressures() {
 void Solver::clear_derivatives() {
     std::fill(accelerations.begin(), accelerations.end(), Vec3{});
     std::fill(density_rates.begin(), density_rates.end(), real(0));
+    if (!bodies_.empty()) {
+#ifdef _OPENMP
+        body_threads_ = omp_get_max_threads();
+#endif
+        body_tls_.assign(static_cast<size_t>(body_threads_) * bodies_.size() * 3, Vec3{});
+    }
 }
 
 void Solver::add_pressure_acceleration() {
@@ -646,6 +836,7 @@ void Solver::add_pressure_acceleration() {
     const bool adami = params_.wall_pressure == WallPressureMode::ADAMI;
     const bool corrected = params_.kernel_correction && kernel_correction_.size() == static_cast<size_t>(n);
     const bool consistent_interfaces = adaptive_ && params_.interface_pressure == InterfacePressure::CONSISTENT;
+    const size_t nbodies = bodies_.size();
     auto grad_w = [](const KernelSet& k, const Vec3& xij, real r) { return r > 0 ? xij * (k.spiky_grad(r) / r) : Vec3{}; };
 
     // Symmetric, momentum-conserving SPH pressure acceleration (Monaghan 1992):
@@ -662,6 +853,10 @@ void Solver::add_pressure_acceleration() {
         const real safe_di = std::max(di, density_floor);
         const real term_i = pressures[i] / (safe_di * safe_di);
         Vec3 acc{};
+        // Body reactions, per body: [2k] force-like, [2k+1] torque-like (x m_i later).
+        Vec3 bsym[2 * kMaxBodies], bdiff[2 * kMaxBodies];
+        bool touched = false;
+        real beta_used = 0;
         for (int kk = off[i]; kk < off[i + 1]; ++kk) {
             const int j = idx[kk];
             const Vec3 diff = positions[j] - pi;
@@ -692,7 +887,14 @@ void Solver::add_pressure_acceleration() {
                     term_b = boundary_pressures[b] / (db * db);
                 }
                 const Vec3 g = direction * (boundary_masses[b] * (term_i + term_b) * KW(i, b).spiky_grad(d_safe));
-                acc += corrected ? kernel_correction_[i] * g : g;
+                const Vec3 c = corrected ? kernel_correction_[i] * g : g;
+                acc += c;
+                const int bk = boundary_body_[b];
+                if (bk >= 0) {
+                    if (!touched) { std::fill(bsym, bsym + 2 * nbodies, Vec3{}); std::fill(bdiff, bdiff + 2 * nbodies, Vec3{}); touched = true; }
+                    bsym[2 * bk] += c;
+                    bsym[2 * bk + 1] += cross(boundary_positions[b] - bodies_[bk].x, c);
+                }
             }
         if (consistent_interfaces) {
             // Interface weight beta_i from the kernel-weighted spread of neighbour
@@ -732,15 +934,37 @@ void Solver::add_pressure_acceleration() {
                     for (int kk = boff[i]; kk < boff[i + 1]; ++kk) {
                         const int b = bidx[kk];
                         const Vec3 xib = pi - boundary_positions[b];
-                        sum += grad_w(KW(i, b), xib, xib.length()) *
-                               (boundary_masses[b] / std::max(boundary_densities[b], density_floor) *
-                                (boundary_pressures[b] - pressures[i]));
+                        const Vec3 t = grad_w(KW(i, b), xib, xib.length()) *
+                                       (boundary_masses[b] / std::max(boundary_densities[b], density_floor) *
+                                        (boundary_pressures[b] - pressures[i]));
+                        sum += t;
+                        const int bk = boundary_body_[b];
+                        if (bk >= 0) {
+                            if (!touched) { std::fill(bsym, bsym + 2 * nbodies, Vec3{}); std::fill(bdiff, bdiff + 2 * nbodies, Vec3{}); touched = true; }
+                            const Vec3 c = (corrected ? kernel_correction_[i] * t : t) * (-1 / safe_di);
+                            bdiff[2 * bk] += c;
+                            bdiff[2 * bk + 1] += cross(boundary_positions[b] - bodies_[bk].x, c);
+                        }
                     }
                 const Vec3 a_diff = (corrected ? kernel_correction_[i] * sum : sum) * (-1 / safe_di);
                 acc = acc * (1 - beta) + a_diff * beta;
+                beta_used = beta;
             }
         }
         accelerations[i] += acc;
+        if (touched) {  // reaction on the bodies: -m_i times the wall part of a_i
+            int tid = 0;
+#ifdef _OPENMP
+            tid = omp_get_thread_num();
+#endif
+            for (size_t k = 0; k < nbodies; ++k) {
+                const Vec3 F = (bsym[2 * k] * (1 - beta_used) + bdiff[2 * k] * beta_used) * (-masses[i]);
+                const Vec3 T = (bsym[2 * k + 1] * (1 - beta_used) + bdiff[2 * k + 1] * beta_used) * (-masses[i]);
+                const size_t base = (static_cast<size_t>(tid) * nbodies + k) * 3;
+                body_tls_[base] += F;
+                body_tls_[base + 2] += T;
+            }
+        }
     }
 }
 
@@ -771,9 +995,14 @@ void Solver::add_viscous_acceleration() {
         return xij * (-m_j * Pi * k.spiky_grad(r) / r);  // -m_j Pi grad_i W
     };
     const bool walls = boff.size() == static_cast<size_t>(n) + 1;
+    const size_t nbodies = bodies_.size();
 
 #pragma omp parallel for schedule(static)
     for (int i = 0; i < n; ++i) {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
         const Vec3 pi = positions[i];
         const Vec3 vi = velocities[i];
         const real di = std::max(densities[i], density_floor);
@@ -788,12 +1017,23 @@ void Solver::add_viscous_acceleration() {
             if (alpha > 0) art_accel += monaghan(K(i, j), xij, vi - velocities[j], r, masses[j], 0.5 * (di + dj));
         }
         if (walls)
-            for (int k = boff[i]; k < boff[i + 1]; ++k) {  // no-slip walls: wall velocity 0
+            for (int k = boff[i]; k < boff[i + 1]; ++k) {  // no-slip: relative to the wall/body velocity
                 const int b = bidx[k];
                 const Vec3 xib = pi - boundary_positions[b];
                 const real r = xib.length();
-                force -= vi * (boundary_masses[b] / di * KW(i, b).visc_laplacian(r));
-                if (alpha > 0) art_accel += monaghan(KW(i, b), xib, vi, r, boundary_masses[b], di);
+                const Vec3 vb = boundary_velocities_[b];
+                const Vec3 f_b = (vb - vi) * (boundary_masses[b] / di * KW(i, b).visc_laplacian(r));
+                force += f_b;
+                Vec3 art_b{};
+                if (alpha > 0) art_b = monaghan(KW(i, b), xib, vi - vb, r, boundary_masses[b], di);
+                art_accel += art_b;
+                const int bk = boundary_body_[b];
+                if (bk >= 0) {  // reaction on the body
+                    const Vec3 F = (f_b * (mu / di) + art_b) * (-masses[i]);
+                    const size_t base = (static_cast<size_t>(tid) * nbodies + bk) * 3;
+                    body_tls_[base + 1] += F;
+                    body_tls_[base + 2] += cross(boundary_positions[b] - bodies_[bk].x, F);
+                }
             }
         accelerations[i] += force * (mu / di) + art_accel;
     }
@@ -978,7 +1218,7 @@ void Solver::compute_density_rates() {
                 const int b = bidx[k];
                 const Vec3 xib = xi - boundary_positions[b];
                 const Vec3 gwb = grad_w(KW(i, b), xib, xib.length());
-                d += boundary_masses[b] * vi.dot(corrected ? kernel_correction_[i] * gwb : gwb);
+                d += boundary_masses[b] * (vi - boundary_velocities_[b]).dot(corrected ? kernel_correction_[i] * gwb : gwb);
             }
         density_rates[i] = d + delta_c * diffusion;
     }

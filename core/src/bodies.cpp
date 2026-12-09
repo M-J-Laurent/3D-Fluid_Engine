@@ -1,0 +1,216 @@
+#include "sph/bodies.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <sstream>
+
+namespace sph {
+
+namespace {
+constexpr real kPi = 3.14159265358979323846;
+
+bool to_real(const std::string& s, real& v) {
+    char* end = nullptr;
+    v = std::strtod(s.c_str(), &end);
+    return end && *end == '\0' && !s.empty() && std::isfinite(v);
+}
+bool to_vec(const std::string& s, Vec3& v) {
+    std::string t = s;
+    for (char& c : t)
+        if (c == ',') c = ' ';
+    std::istringstream in(t);
+    std::string a, b, c;
+    return (in >> a >> b >> c) && to_real(a, v.x) && to_real(b, v.y) && to_real(c, v.z);
+}
+std::string fmt(real v) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.9g", v);
+    return buf;
+}
+}  // namespace
+
+const char* to_string(BodyShape s) {
+    switch (s) {
+        case BodyShape::SPHERE: return "sphere";
+        case BodyShape::BOX: return "box";
+        case BodyShape::CYLINDER: return "cylinder";
+    }
+    return "?";
+}
+const char* to_string(BodyMotion m) {
+    switch (m) {
+        case BodyMotion::FIXED: return "FIXED";
+        case BodyMotion::PRESCRIBED: return "PRESCRIBED";
+        case BodyMotion::FREE: return "FREE";
+    }
+    return "?";
+}
+
+bool parse_body_spec(const std::string& text, BodySpec& out, std::string* err) {
+    std::istringstream in(text);
+    std::vector<std::string> tok;
+    for (std::string w; in >> w;) tok.push_back(w);
+    auto fail = [&](const std::string& why) {
+        if (err) *err = "body: " + why + " in '" + text + "'";
+        return false;
+    };
+    if (tok.size() < 2) return fail("expected 'NAME SHAPE ...'");
+    BodySpec b;
+    b.name = tok[0];
+    const std::string shape = tok[1];
+    size_t k = 2;
+    auto num = [&](real& v) { return k < tok.size() && to_real(tok[k++], v); };
+    if (!(num(b.center.x) && num(b.center.y) && num(b.center.z))) return fail("expected the centre cx cy cz");
+    if (shape == "sphere") {
+        b.shape = BodyShape::SPHERE;
+        if (!num(b.radius) || !(b.radius > 0)) return fail("sphere expects a radius > 0");
+    } else if (shape == "box") {
+        b.shape = BodyShape::BOX;
+        if (!(num(b.half.x) && num(b.half.y) && num(b.half.z)) || !(b.half.x > 0 && b.half.y > 0 && b.half.z > 0))
+            return fail("box expects half extents hx hy hz > 0");
+    } else if (shape == "cylinder") {
+        b.shape = BodyShape::CYLINDER;
+        if (!(num(b.radius) && num(b.half_length)) || !(b.radius > 0 && b.half_length > 0))
+            return fail("cylinder expects radius and half_length > 0");
+    } else {
+        return fail("unknown shape '" + shape + "' (sphere, box, cylinder)");
+    }
+    for (; k < tok.size(); ++k) {
+        const std::string& t = tok[k];
+        const size_t eq = t.find('=');
+        if (eq == std::string::npos) return fail("unexpected '" + t + "'");
+        const std::string key = t.substr(0, eq), val = t.substr(eq + 1);
+        if (key == "motion") {
+            if (val == "FIXED") b.motion = BodyMotion::FIXED;
+            else if (val == "PRESCRIBED") b.motion = BodyMotion::PRESCRIBED;
+            else if (val == "FREE") b.motion = BodyMotion::FREE;
+            else return fail("motion must be FIXED, PRESCRIBED or FREE");
+        } else if (key == "velocity") {
+            if (!to_vec(val, b.velocity)) return fail("velocity expects vx,vy,vz");
+        } else if (key == "ramp") {
+            if (!to_real(val, b.ramp_time) || b.ramp_time < 0) return fail("ramp expects a time >= 0");
+        } else if (key == "density") {
+            if (!to_real(val, b.density) || !(b.density > 0)) return fail("density expects a value > 0");
+        } else if (key == "axis") {
+            if (val == "x") b.axis = 0;
+            else if (val == "y") b.axis = 1;
+            else if (val == "z") b.axis = 2;
+            else return fail("axis must be x, y or z");
+        } else {
+            return fail("unknown option '" + key + "'");
+        }
+    }
+    out = b;
+    return true;
+}
+
+std::string format_body_spec(const BodySpec& b) {
+    std::string s = b.name + " " + to_string(b.shape) + " " + fmt(b.center.x) + " " + fmt(b.center.y) + " " +
+                    fmt(b.center.z);
+    switch (b.shape) {
+        case BodyShape::SPHERE: s += " " + fmt(b.radius); break;
+        case BodyShape::BOX: s += " " + fmt(b.half.x) + " " + fmt(b.half.y) + " " + fmt(b.half.z); break;
+        case BodyShape::CYLINDER:
+            s += " " + fmt(b.radius) + " " + fmt(b.half_length) + " axis=" + std::string(1, "xyz"[b.axis]);
+            break;
+    }
+    s += std::string(" motion=") + to_string(b.motion);
+    if (b.motion == BodyMotion::PRESCRIBED)
+        s += " velocity=" + fmt(b.velocity.x) + "," + fmt(b.velocity.y) + "," + fmt(b.velocity.z) +
+             " ramp=" + fmt(b.ramp_time);
+    if (b.motion == BodyMotion::FREE) s += " density=" + fmt(b.density);
+    return s;
+}
+
+real body_depth(const BodySpec& b, const Vec3& p) {
+    switch (b.shape) {
+        case BodyShape::SPHERE: return b.radius - p.length();
+        case BodyShape::BOX:
+            return std::min({b.half.x - std::fabs(p.x), b.half.y - std::fabs(p.y), b.half.z - std::fabs(p.z)});
+        case BodyShape::CYLINDER: {
+            const real along = p[b.axis];
+            const real radial = std::sqrt(std::max(real(0), p.length_squared() - along * along));
+            return std::min(b.radius - radial, b.half_length - std::fabs(along));
+        }
+    }
+    return -1;
+}
+
+bool body_contains(const BodySpec& b, const Vec3& p) { return body_depth(b, p) > 0; }
+
+real body_volume(const BodySpec& b) {
+    switch (b.shape) {
+        case BodyShape::SPHERE: return 4.0 / 3.0 * kPi * b.radius * b.radius * b.radius;
+        case BodyShape::BOX: return 8 * b.half.x * b.half.y * b.half.z;
+        case BodyShape::CYLINDER: return kPi * b.radius * b.radius * 2 * b.half_length;
+    }
+    return 0;
+}
+
+real body_frontal_area(const BodySpec& b, const Vec3& direction) {
+    const Vec3 d = direction.normalized();
+    switch (b.shape) {
+        case BodyShape::SPHERE: return kPi * b.radius * b.radius;
+        case BodyShape::BOX:
+            return 4 * (b.half.y * b.half.z * std::fabs(d.x) + b.half.x * b.half.z * std::fabs(d.y) +
+                        b.half.x * b.half.y * std::fabs(d.z));
+        case BodyShape::CYLINDER: {
+            const real da = std::fabs(d[b.axis]);
+            return kPi * b.radius * b.radius * da + 4 * b.radius * b.half_length * std::sqrt(std::max(real(0), 1 - da * da));
+        }
+    }
+    return 0;
+}
+
+Mat3 body_unit_inertia(const BodySpec& b) {
+    Mat3 I;
+    switch (b.shape) {
+        case BodyShape::SPHERE: {
+            const real k = 0.4 * b.radius * b.radius;
+            I.m[0][0] = I.m[1][1] = I.m[2][2] = k;
+            break;
+        }
+        case BodyShape::BOX:
+            I.m[0][0] = (b.half.y * b.half.y + b.half.z * b.half.z) / 3;
+            I.m[1][1] = (b.half.x * b.half.x + b.half.z * b.half.z) / 3;
+            I.m[2][2] = (b.half.x * b.half.x + b.half.y * b.half.y) / 3;
+            break;
+        case BodyShape::CYLINDER: {
+            const real ia = 0.5 * b.radius * b.radius;
+            const real ip = 0.25 * b.radius * b.radius + b.half_length * b.half_length / 3;
+            for (int a = 0; a < 3; ++a) I.m[a][a] = a == b.axis ? ia : ip;
+            break;
+        }
+    }
+    return I;
+}
+
+Vec3 body_half_extent(const BodySpec& b) {
+    switch (b.shape) {
+        case BodyShape::SPHERE: return {b.radius, b.radius, b.radius};
+        case BodyShape::BOX: return b.half;
+        case BodyShape::CYLINDER: {
+            Vec3 e{b.radius, b.radius, b.radius};
+            e[b.axis] = b.half_length;
+            return e;
+        }
+    }
+    return {};
+}
+
+Vec3 prescribed_velocity(const BodySpec& b, real t) {
+    if (b.motion != BodyMotion::PRESCRIBED) return {};
+    if (!(b.ramp_time > 0) || t >= b.ramp_time) return b.velocity;
+    const real u = std::max(real(0), t / b.ramp_time);
+    return b.velocity * (u * u * (3 - 2 * u));
+}
+
+Vec3 prescribed_acceleration(const BodySpec& b, real t) {
+    if (b.motion != BodyMotion::PRESCRIBED || !(b.ramp_time > 0) || t >= b.ramp_time || t < 0) return {};
+    const real u = t / b.ramp_time;
+    return b.velocity * (6 * u * (1 - u) / b.ramp_time);
+}
+
+}  // namespace sph

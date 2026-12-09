@@ -94,6 +94,10 @@ public:
     void set_probe_position(const String& name, const Vector3& position);  // box: moves the centre
     void reset_probe_stats(const String& name);
     PackedStringArray get_probe_names() const;
+    // Solid bodies (config "body = ..."): one dictionary each with name, shape,
+    // motion, position, velocity, angular_velocity, basis (Basis), force,
+    // force_pressure, force_viscous, torque, mean_force, mean_torque (sim metres, N, N m).
+    Array get_bodies() const;
     Dictionary get_probe(const String& name) const;
 
     // --- Data access (SI units) ---

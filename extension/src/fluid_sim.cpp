@@ -455,6 +455,32 @@ void FluidSim::reset_probe_stats(const String& name) {
     if (sph::Probe* pr = solver_->probes.find(to_std(name))) pr->reset_stats();
 }
 
+Array FluidSim::get_bodies() const {
+    Array out;
+    if (!solver_) return out;
+    for (const sph::Body& b : solver_->bodies()) {
+        Dictionary d;
+        d["name"] = String(b.spec.name.c_str());
+        d["shape"] = String(sph::to_string(b.spec.shape));
+        d["motion"] = String(sph::to_string(b.spec.motion));
+        d["position"] = to_godot(b.x);
+        d["velocity"] = to_godot(b.v);
+        d["angular_velocity"] = to_godot(b.w);
+        Basis basis;
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c) basis[r][c] = static_cast<real_t>(b.R.m[r][c]);
+        d["basis"] = basis;
+        d["force"] = to_godot(b.force_pressure + b.force_viscous);
+        d["force_pressure"] = to_godot(b.force_pressure);
+        d["force_viscous"] = to_godot(b.force_viscous);
+        d["torque"] = to_godot(b.torque);
+        d["mean_force"] = to_godot(b.mean_force());
+        d["mean_torque"] = to_godot(b.mean_torque());
+        out.push_back(d);
+    }
+    return out;
+}
+
 PackedStringArray FluidSim::get_probe_names() const {
     PackedStringArray out;
     for (const auto& ps : params_.probes) out.push_back(String(ps.name.c_str()));
@@ -625,6 +651,7 @@ void FluidSim::_bind_methods() {
     ClassDB::bind_method(D_METHOD("set_probe_position", "name", "position"), &FluidSim::set_probe_position);
     ClassDB::bind_method(D_METHOD("reset_probe_stats", "name"), &FluidSim::reset_probe_stats);
     ClassDB::bind_method(D_METHOD("get_probe_names"), &FluidSim::get_probe_names);
+    ClassDB::bind_method(D_METHOD("get_bodies"), &FluidSim::get_bodies);
     ClassDB::bind_method(D_METHOD("get_probe", "name"), &FluidSim::get_probe);
 
     ADD_SIGNAL(MethodInfo("selection_changed", PropertyInfo(Variant::INT, "particle_idx")));

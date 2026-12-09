@@ -2,6 +2,7 @@
 # the static library (CLI, tests, HPC) and by the Godot extension DLL.
 add_library(sph_core_obj OBJECT
   src/accuracy.cpp
+  src/bodies.cpp
   src/calibration.cpp
   src/fluid_spec.cpp
   src/interaction.cpp

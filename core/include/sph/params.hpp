@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "sph/bodies.hpp"
 #include "sph/probes.hpp"
 #include "sph/vec3.hpp"
 
@@ -228,6 +229,10 @@ struct SimParams {
 
     // --- Sensor probes (config: one "probe = ..." line each, repeatable) ---
     std::vector<ProbeSpec> probes;
+
+    // --- Solid bodies (config: one "body = ..." line each, see bodies.hpp) ---
+    std::vector<BodySpec> bodies;
+    real body_stats_start = 0.5;  // s: body force averages start here (skip the start-up transient)
 
     // --- Misc ---
     uint64_t seed = 1;

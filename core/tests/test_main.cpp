@@ -787,6 +787,45 @@ void test_variable_h_neighbors() {
     for (const auto& [i, j] : pairs) CHECK(pairs.count({j, i}) == 1);  // symmetric
 }
 
+void test_body_spec_roundtrip() {
+    BodySpec a;
+    std::string err;
+    CHECK(parse_body_spec("hull cylinder 0 -0.5 0.25 0.1 0.6 axis=z motion=PRESCRIBED velocity=0.2,0,0 ramp=0.3", a, &err));
+    CHECK(a.shape == BodyShape::CYLINDER && a.axis == 2 && a.motion == BodyMotion::PRESCRIBED);
+    BodySpec b;
+    CHECK(parse_body_spec(format_body_spec(a), b, &err));
+    CHECK(b.name == "hull" && b.radius == a.radius && b.half_length == a.half_length && b.velocity == a.velocity &&
+          b.ramp_time == a.ramp_time && b.center == a.center);
+    CHECK(!parse_body_spec("x cone 0 0 0 1", b, &err));
+    CHECK(std::abs(body_volume(a) - 3.14159265358979 * 0.01 * 1.2) < 1e-12);
+    // Towing profile: C1 ramp to the target velocity.
+    CHECK(prescribed_velocity(a, 0).length() == 0 && prescribed_velocity(a, 1) == a.velocity);
+}
+
+void test_body_buoyancy() {
+    // A fixed box fully submerged in still water feels rho g V straight up
+    // (Archimedes), V = the lattice cells it displaces.
+    SimParams p;
+    p.order_of_inacuracy = 25.7;
+    p.boundary_dim = {1.6, 1.6, 1.6};
+    p.fluid_dim = {1.6, 1.4, 1.6};
+    p.fluid_pos = {0, -0.1, 0};
+    p.calibrate_time_error = false;
+    p.body_stats_start = 0.5;
+    std::string err;
+    CHECK(set_param(p, "body", "block box 0 -0.2 0 0.2288 0.2288 0.2288", &err));
+    Solver s(p);
+    s.generate_water();
+    RealtimeDriver d(s);
+    for (int f = 0; f < 90; ++f) d.tick(1.0 / 60);
+    const Body& b = s.bodies()[0];
+    const double expected = p.target_density * p.gravConstant * std::pow(4 * s.spec().particle_spacing, 3);
+    const Vec3 F = b.mean_force();
+    std::printf("  buoyancy %.1f N (expected %.1f N), sideways %.2f N\n", F.y, expected, std::hypot(F.x, F.z));
+    CHECK(std::abs(F.y / expected - 1) < 0.03);
+    CHECK(std::hypot(F.x, F.z) < 0.01 * expected);
+}
+
 void test_hash_extreme_positions() {
     // A diverged particle (huge or infinite position) must not hang the cell
     // loops: cells clamp to +-2^30, so ++x can never overflow (it hung a run).
@@ -1004,6 +1043,8 @@ const TestCase kTests[] = {
     {"variable_h_neighbors", test_variable_h_neighbors},
     {"leveled_neighbors", test_leveled_neighbors},
     {"hash_extreme_positions", test_hash_extreme_positions},
+    {"body_spec_roundtrip", test_body_spec_roundtrip},
+    {"body_buoyancy", test_body_buoyancy},
     {"split_merge_conservation", test_split_merge_conservation},
     {"time_error_measurement", test_time_error_measurement},
     {"planner_meets_goals", test_planner_meets_goals},

@@ -205,6 +205,24 @@ int main(int argc, char** argv) {
                 e1 > e0 ? "GAINED: numerical energy injection" : "lost: dissipation, as expected");
 
     for (const auto& pr : solver.probes.all()) std::printf("%s\n", sph::probe_summary_text(pr).c_str());
+    for (const sph::Body& b : solver.bodies()) {
+        const sph::Vec3 F = b.mean_force(), T = b.mean_torque();
+        std::printf("body %-12s %s %s  mean force (%.4g, %.4g, %.4g) N  torque (%.4g, %.4g, %.4g) N m  over %.3g s\n",
+                    b.spec.name.c_str(), sph::to_string(b.spec.shape), sph::to_string(b.spec.motion), F.x, F.y, F.z,
+                    T.x, T.y, T.z, b.avg_time);
+        if (b.spec.motion == sph::BodyMotion::PRESCRIBED && b.spec.velocity.length() > 0) {
+            const sph::Vec3 dir = b.spec.velocity.normalized();
+            const double U = b.spec.velocity.length();
+            const double A = sph::body_frontal_area(b.spec, dir);
+            const double drag = -F.dot(dir);
+            std::printf("     drag %.4g N  Cd = %.4g  (U %.4g m/s, frontal area %.4g m^2, Re = %.4g)\n", drag,
+                        drag / (0.5 * params.target_density * U * U * A), U, A,
+                        params.target_density * U * 2 * std::sqrt(A / 3.14159265358979) / params.dynamic_viscosity);
+        }
+        if (b.spec.motion == sph::BodyMotion::FREE)
+            std::printf("     final position (%.4g, %.4g, %.4g)  velocity (%.4g, %.4g, %.4g)\n", b.x.x, b.x.y, b.x.z,
+                        b.v.x, b.v.y, b.v.z);
+    }
     if (!out_dir.empty() && !solver.probes.empty()) {
         std::error_code ec;
         fs::create_directories(fs::path(out_dir) / "probes", ec);

@@ -199,6 +199,7 @@ const std::map<std::string, Setter>& setters() {
         {"time_calibration_horizon", real_field(&SimParams::time_calibration_horizon)},
         {"max_refine_level", int_field(&SimParams::max_refine_level)},
         {"max_particles", int_field(&SimParams::max_particles)},
+        {"body_stats_start", real_field(&SimParams::body_stats_start)},
         {"refine_activity", real_field(&SimParams::refine_activity)},
         {"coarsen_activity", real_field(&SimParams::coarsen_activity)},
         {"balance_fraction", real_field(&SimParams::balance_fraction)},
@@ -278,6 +279,17 @@ bool set_param(SimParams& p, const std::string& key, const std::string& value, s
                 return false;
             }
         p.probes.push_back(spec);
+        return true;
+    }
+    if (trim(key) == "body") {  // repeatable: each line adds one solid body
+        BodySpec spec;
+        if (!parse_body_spec(trim(value), spec, err)) return false;
+        for (const auto& existing : p.bodies)
+            if (existing.name == spec.name) {
+                if (err) *err = "duplicate body name '" + spec.name + "'";
+                return false;
+            }
+        p.bodies.push_back(spec);
         return true;
     }
     if (trim(key) == "refine") {  // repeatable: "x0 y0 z0 x1 y1 z1 level=N"
@@ -419,6 +431,7 @@ std::string dump_params(const SimParams& p) {
         o << "refine = " << fmt_real(r.lo.x) << " " << fmt_real(r.lo.y) << " " << fmt_real(r.lo.z) << " "
           << fmt_real(r.hi.x) << " " << fmt_real(r.hi.y) << " " << fmt_real(r.hi.z) << " level=" << r.level << "\n";
     for (const auto& pr : p.probes) o << "probe = " << format_probe_spec(pr) << "\n";
+    for (const auto& b : p.bodies) o << "body = " << format_body_spec(b) << "\n";
     return o.str();
 }
 

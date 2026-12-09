@@ -237,6 +237,8 @@ public:
     void compute_xsph();               // drift correction = XSPH + shifting_velocity_
     void compute_particle_shifting();  // shifting_velocity_ at the current positions
     const std::vector<Vec3>& shifting_velocity() const { return shifting_velocity_; }
+    const std::vector<Body>& bodies() const { return bodies_; }
+    int body_index(const std::string& name) const;
     void clamp_velocities();
 
     int find_closest_particle_to_ray(const Vec3& origin, const Vec3& dir) const;
@@ -286,6 +288,19 @@ private:
     std::vector<char> merge_wanted_;
     std::vector<real> boundary_h_;  // smoothing length per wall particle (finer near refine regions)
     std::vector<uint8_t> boundary_levels_;  // refinement level per wall particle
+    // Solid bodies (bodies.hpp). Their particles follow the container walls in
+    // the boundary arrays; boundary_body_[b] = body index or -1 for walls.
+    std::vector<Body> bodies_;
+    std::vector<int16_t> boundary_body_;
+    std::vector<Vec3> boundary_velocities_;  // wall 0; body: rigid velocity
+    std::vector<Vec3> boundary_accels_;      // wall 0; body: rigid acceleration (ADAMI)
+    std::vector<Vec3> body_tls_;             // per thread x body x {F_pressure, F_viscous, torque}
+    bool boundary_moved_ = false;
+    void add_bodies_to_boundary(int layers);
+    void update_bodies(real dt);         // rigid motion after each step (outside the fluid integrator)
+    void place_body_particles(Body& b);  // boundary arrays from the body's pose
+    void collect_body_forces();          // reduce body_tls_ after an evaluation
+    int body_threads_ = 1;
     // Pair kernel with the symmetric h_ij = (h_i + h_j) / 2 (built on the fly:
     // a few multiplications). Without adaptive resolution every h is the base h.
     KernelSet K(int i, int j) const {

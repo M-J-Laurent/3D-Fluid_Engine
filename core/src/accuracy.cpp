@@ -167,7 +167,14 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
         e.automatic = p.auto_knobs.artificial_viscosity;
         e.estimate = -1;
         e.basis = ErrorBasis::UNQUANTIFIED;
-        e.note = "lowers the effective Reynolds number; needs a viscous benchmark (Poiseuille) to quantify";
+        // Measured 2026-12-09 (configs/body_tow.cfg, sphere at Re = 50): with
+        // gravity's c = 52 m/s, nu_art = 18 nu and Cd = 11.5 = the standard
+        // curve at Re_eff = Re nu / (nu + nu_art) = 2.6, which confirms
+        // nu_art = alpha c h / 10. With g = 0 and c from the flow speed (5 m/s):
+        // Cd = 1.63 vs 1.54 (10% blockage).
+        e.note = fmt("effective Re = Re x %.3g (nu_art = alpha c h / 10, confirmed by towed-sphere drag); ",
+                     nu_water > 0 ? nu_water / (nu_water + nu_art) : 0) +
+                 "for drag/viscous flows lower c (g = 0 or characteristic_speed) or refine";
         b.sources.push_back(e);
     }
 

@@ -145,6 +145,13 @@ const std::map<std::string, Setter>& setters() {
              if (t == "ADAMI") { p.wall_pressure = WallPressureMode::ADAMI; return true; }
              return false;
          }},
+        {"shifting_speed",
+         [](SimParams& p, const std::string& v) {
+             const std::string t = trim(v);
+             if (t == "GLOBAL") { p.shifting_speed = ShiftingSpeed::GLOBAL; return true; }
+             if (t == "LOCAL") { p.shifting_speed = ShiftingSpeed::LOCAL; return true; }
+             return false;
+         }},
         {"interface_pressure",
          [](SimParams& p, const std::string& v) {
              const std::string t = trim(v);
@@ -405,6 +412,7 @@ std::string dump_params(const SimParams& p) {
       << "refine_activity = " << fmt_real(p.refine_activity) << "\n"
       << "coarsen_activity = " << fmt_real(p.coarsen_activity) << "\n"
       << "adaptive_search = " << (p.adaptive_search == AdaptiveSearch::LEVELED ? "LEVELED" : "BASE_GRID") << "\n"
+      << "shifting_speed = " << (p.shifting_speed == ShiftingSpeed::LOCAL ? "LOCAL" : "GLOBAL") << "\n"
       << "interface_pressure = "
       << (p.interface_pressure == InterfacePressure::CONSISTENT ? "CONSISTENT" : "SYMMETRIC") << "\n";
     for (const auto& r : p.refine_regions)

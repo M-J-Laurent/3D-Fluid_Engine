@@ -232,11 +232,17 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
     // 6c. Particle disorder: shifting keeps the distribution near-uniform, the
     //     condition every SPH consistency estimate above assumes.
     {
-        if (p.auto_knobs.particle_shifting) p.particle_shifting = 0;  // PROVISIONAL until measured
+        // Auto: on with CONTINUITY (the delta+-SPH pairing), A = 2, LOCAL speed.
+        // Measured 2026-12-09 (adaptive_tank, CONSISTENT interfaces): GLOBAL
+        // speed shifted still water (KE 0.11 -> 2.9 J); LOCAL at A = 2 kept the
+        // refined block at -0.9% with KE 0.25 J; uniform still water unchanged
+        // (hydrostatic column -2.9/-1.7/-0.9%, same as off).
+        if (p.auto_knobs.particle_shifting)
+            p.particle_shifting = p.density_mode == DensityMode::CONTINUITY ? 2.0 : 0.0;
         ErrorSource e;
         e.name = "particle disorder";
         e.knob = "particle_shifting";
-        e.setting = p.particle_shifting > 0 ? fmt("on, A = %.3g (delta+-SPH form)", p.particle_shifting)
+        e.setting = p.particle_shifting > 0 ? fmt("on, A = %.3g, ", p.particle_shifting) + (p.shifting_speed == ShiftingSpeed::LOCAL ? "local speed (Lind)" : "global speed (delta+-SPH)")
                                             : std::string("off");
         e.automatic = p.auto_knobs.particle_shifting;
         e.estimate = -1;

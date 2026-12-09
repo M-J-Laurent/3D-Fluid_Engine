@@ -47,6 +47,13 @@ enum class AdaptiveSearch { LEVELED, BASE_GRID };
 //               Not momentum-conserving there. Needs particle shifting.
 enum class InterfacePressure { SYMMETRIC, CONSISTENT };
 
+// Speed that scales particle shifting.
+//   GLOBAL: the accuracy budget's flow speed U (delta+-SPH: Ma c). Shifts
+//           even still water (measured: still tank KE 0.11 -> 2.9 J at A = 2).
+//   LOCAL:  each particle's own speed |v_i| (Lind et al. 2012): zero in calm
+//           water, grows where the flow (or a developing instability) moves.
+enum class ShiftingSpeed { GLOBAL, LOCAL };
+
 // Time integrator. Order = how fast the time-step error shrinks with dt.
 //   SYMPLECTIC_EULER: 1st order, 1 force evaluation per step.
 //   VERLET:           2nd order kick-drift-kick, 2 evaluations per step.
@@ -154,6 +161,7 @@ struct SimParams {
     // surfaces. Continuity density follows the shifted motion (fixed masses,
     // no mass flux). A = 0 is off; `auto` decides (see balance_accuracy).
     real particle_shifting = 0;
+    ShiftingSpeed shifting_speed = ShiftingSpeed::LOCAL;
     Integrator integrator = Integrator::SYMPLECTIC_EULER;  // `auto` by default
     real dampMultiplier = 0.9;         // wall restitution
     real xsph_epsilon = 0.3;           // XSPH velocity smoothing (dimensionless)
@@ -216,7 +224,7 @@ struct SimParams {
     // this many particles (0 = no limit; raise it for HPC runs).
     int max_particles = 1000000;
     AdaptiveSearch adaptive_search = AdaptiveSearch::BASE_GRID;
-    InterfacePressure interface_pressure = InterfacePressure::SYMMETRIC;
+    InterfacePressure interface_pressure = InterfacePressure::CONSISTENT;
 
     // --- Sensor probes (config: one "probe = ..." line each, repeatable) ---
     std::vector<ProbeSpec> probes;

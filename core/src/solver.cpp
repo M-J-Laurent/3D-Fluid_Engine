@@ -966,7 +966,8 @@ void Solver::compute_particle_shifting() {
     shifting_velocity_.assign(n, Vec3{});
     const real A = params_.particle_shifting;
     const real U = accuracy_.speed_scale;
-    if (!(A > 0) || !(U > 0)) return;
+    const bool local_speed = params_.shifting_speed == ShiftingSpeed::LOCAL;
+    if (!(A > 0) || (!local_speed && !(U > 0))) return;
     shifting_normal_.resize(n);
     surface_weight_.resize(n);
     const auto& idx = neighbors.neighbor_indices;
@@ -1013,7 +1014,8 @@ void Solver::compute_particle_shifting() {
                 shift += gw * anti_clump(kb, r);
                 coverage += vb * kb.poly6(r);
             }
-        shifting_velocity_[i] = shift * (-A * U * smoothing_lengths[i]);
+        const real Ui = local_speed ? velocities[i].length() : U;
+        shifting_velocity_[i] = shift * (-A * Ui * smoothing_lengths[i]);
         shifting_normal_[i] = grad_c;
         surface_weight_[i] = 1 - smoothstep(0.75, 0.95, coverage);  // 1 = on the free surface
     }
@@ -1249,6 +1251,45 @@ void Solver::merge_particles() {
             for (int k = 0; k < 8; ++k) claimed[group[k]] = 1;
             ++total_merges;
         }
+    }
+    // Orphans: a fine particle that wants to coarsen but has fewer than 7
+    // same-level partners nearby can never form an 8-group, so it would stay
+    // fine forever among coarse particles. Measured 2026-12-09: one drifted to
+    // the free surface, went into tension (-18 kPa), its continuity density
+    // collapsed 992 -> 445 in one frame and it was shot out at 10 m/s.
+    // It is absorbed by its nearest coarser neighbour within one coarse
+    // spacing: mass and momentum exact, mass-weighted position and density;
+    // the relative kinetic energy is counted as merge loss.
+    for (int i : order) {
+        if (claimed[i]) continue;
+        const int lv = levels[i];
+        const real reach = spacing_of_level(lv - 1);
+        int partners = 0, host = -1;
+        real host_d2 = reach * reach;
+        fluid_hash_.for_each_near(positions[i], reach, positions, [&](int32_t j) {
+            if (j == i || claimed[j]) return;
+            if (levels[j] == lv && merge_wanted_[j]) ++partners;
+            const real d2 = distance_squared(positions[i], positions[j]);
+            if (levels[j] < lv && d2 < host_d2) {
+                host_d2 = d2;
+                host = j;
+            }
+        });
+        if (partners >= 7 || host < 0) continue;  // a group can still form, or nobody to join
+        const real m = masses[i] + masses[host];
+        const Vec3 v = (velocities[i] * masses[i] + velocities[host] * masses[host]) / m;
+        merge_kinetic_energy_loss += 0.5 * masses[i] * velocities[i].length_squared() +
+                                     0.5 * masses[host] * velocities[host].length_squared() -
+                                     0.5 * m * v.length_squared();
+        positions[host] = (positions[i] * masses[i] + positions[host] * masses[host]) / m;
+        prev_positions[host] = positions[host];
+        velocities[host] = v;
+        densities[host] = (densities[i] * masses[i] + densities[host] * masses[host]) / m;
+        pressures[host] = pressure_from_density(densities[host]);
+        masses[host] = m;
+        remove[i] = 1;
+        claimed[i] = claimed[host] = 1;
+        ++total_absorbed;
     }
     // Compact: drop the merged-away particles from every per-particle array.
     size_t w = 0;

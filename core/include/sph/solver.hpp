@@ -168,6 +168,7 @@ public:
     void split_particle(int i);
     long long total_splits = 0, total_merges = 0;
     long long total_capped_splits = 0;  // splits refused by params.max_particles
+    long long total_absorbed = 0;       // orphan fine particles absorbed by a coarser neighbour
     real merge_kinetic_energy_loss = 0;  // [J] KE removed by merging (momentum is conserved, KE can't be)
     // Velocity-gradient activity |grad v| h / U per particle, from the last evaluate().
     const std::vector<real>& activity() const { return activity_; }

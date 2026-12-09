@@ -298,8 +298,9 @@ private:
     std::vector<Vec3> shifting_velocity_;  // per fluid particle, from the last evaluate()
     // Multirate (params.multirate): active_ is empty on full substeps; on odd
     // substeps it marks the particles that are re-evaluated (see simulation_step).
-    std::vector<char> active_, next_active_;
-    long long multirate_phase_ = 0;
+    std::vector<char> active_, next_active_;  // next_active_: 1 = steps every substep, 0 = coarse
+    int mr_mode_ = 0;              // 0 = plain, 1 = multirate sync substep, 2 = mid substep
+    bool mr_pending_mid_ = false;
     void mark_multirate_active();
     bool act(int i) const { return active_.empty() || active_[i]; }
     std::vector<Vec3> shifting_normal_;    // concentration gradient (scratch)

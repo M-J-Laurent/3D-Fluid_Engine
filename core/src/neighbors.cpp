@@ -89,12 +89,15 @@ void build_cross_neighbor_lists(const SpatialHash& hash, const std::vector<Vec3>
 }
 
 void build_neighbor_lists_variable(const SpatialHash& hash, const std::vector<Vec3>& positions,
-                                   const std::vector<real>& h, real h_max, NeighborList& out) {
+                                   const std::vector<real>& h, real h_max, NeighborList& out,
+                                   const std::vector<char>* active) {
     std::vector<real> radius(positions.size());
-    for (size_t i = 0; i < positions.size(); ++i) radius[i] = 0.5 * (h[i] + h_max);  // >= every h_ij
+    for (size_t i = 0; i < positions.size(); ++i)
+        radius[i] = active && !(*active)[i] ? 0 : 0.5 * (h[i] + h_max);  // >= every h_ij
     build_csr_variable(
         hash, positions, positions, radius,
         [&](int32_t i, int32_t j, real r2) {
+            if (active && !(*active)[i]) return false;
             const real hij = 0.5 * (h[i] + h[j]);
             return j != i && r2 < hij * hij;
         },
@@ -119,11 +122,20 @@ void build_cross_neighbor_lists_variable(const SpatialHash& hash, const std::vec
 void build_cross_neighbor_lists_query_radius(const SpatialHash& hash, const std::vector<Vec3>& grid_positions,
                                              const std::vector<Vec3>& queries, const std::vector<real>& radius,
                                              NeighborList& out, const std::vector<uint8_t>* grid_level,
-                                             const std::vector<uint8_t>* query_level) {
+                                             const std::vector<uint8_t>* query_level, const std::vector<char>* active) {
     const bool filter = grid_level && query_level;
+    std::vector<real> r_eff;
+    const std::vector<real>* rq = &radius;
+    if (active) {
+        r_eff = radius;
+        for (size_t i = 0; i < r_eff.size(); ++i)
+            if (!(*active)[i]) r_eff[i] = 0;
+        rq = &r_eff;
+    }
     build_csr_variable(
-        hash, grid_positions, queries, radius,
+        hash, grid_positions, queries, *rq,
         [&](int32_t i, int32_t b, real r2) {
+            if (active && !(*active)[i]) return false;
             return r2 < radius[i] * radius[i] && (!filter || (*grid_level)[b] == (*query_level)[i]);
         },
         out);

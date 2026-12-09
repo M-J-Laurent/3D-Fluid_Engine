@@ -230,8 +230,8 @@ struct SimParams {
     // 121 neighbours; width 0 -> -6.5%, 56 neighbours, 32% faster.
     real refine_blend_width = 1;
     // Multirate time stepping for adaptive resolution (SYMPLECTIC_EULER +
-    // CONTINUITY): coarse particles away from finer ones and from bodies are
-    // re-evaluated only every other substep. EXPERIMENTAL, off by default.
+    // CONTINUITY): block time step; coarse particles away from finer ones and
+    // from bodies step at 2 dt (evaluated every other substep). EXPERIMENTAL.
     bool multirate = false;
     // Children start with this fraction of the parent's h, then relax to the level's h.
     real split_h_factor = 0.9;

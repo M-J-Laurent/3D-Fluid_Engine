@@ -31,8 +31,10 @@ void build_cross_neighbor_lists(const SpatialHash& hash, const std::vector<Vec3>
 // Variable smoothing length (adaptive resolution): j is a neighbour of i iff
 // |x_i - x_j| < (h_i + h_j) / 2. Symmetric by construction. h_max bounds every
 // h_j (the hash cell size).
+// active (optional): queries with active[i] == 0 get an empty list (multirate mid substeps).
 void build_neighbor_lists_variable(const SpatialHash& hash, const std::vector<Vec3>& positions,
-                                   const std::vector<real>& h, real h_max, NeighborList& out);
+                                   const std::vector<real>& h, real h_max, NeighborList& out,
+                                   const std::vector<char>* active = nullptr);
 // Cross version: b is a neighbour of query i iff |q_i - x_b| < (hq_i + hg_b) / 2.
 // h_grid_max bounds every hg_b.
 void build_cross_neighbor_lists_variable(const SpatialHash& hash, const std::vector<Vec3>& grid_positions,
@@ -47,7 +49,8 @@ void build_cross_neighbor_lists_variable(const SpatialHash& hash, const std::vec
 void build_cross_neighbor_lists_query_radius(const SpatialHash& hash, const std::vector<Vec3>& grid_positions,
                                              const std::vector<Vec3>& queries, const std::vector<real>& radius,
                                              NeighborList& out, const std::vector<uint8_t>* grid_level = nullptr,
-                                             const std::vector<uint8_t>* query_level = nullptr);
+                                             const std::vector<uint8_t>* query_level = nullptr,
+                                             const std::vector<char>* active = nullptr);
 //  grid_radius: f is a neighbour of query b iff |q_b - x_f| < radius[f]; radius_max bounds radius.
 void build_cross_neighbor_lists_grid_radius(const SpatialHash& hash, const std::vector<Vec3>& grid_positions,
                                             const std::vector<real>& radius, real radius_max,

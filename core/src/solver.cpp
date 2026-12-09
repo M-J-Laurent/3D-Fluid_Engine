@@ -583,23 +583,25 @@ void Solver::generate_water() {
 // The step (Fluid3D._simulation_step): interactions, then one integrator step.
 
 void Solver::simulation_step(real dt) {
-    // Multirate (adaptive resolution): coarse particles far from finer ones and
-    // from bodies only need the coarse step, twice the fine one. On every other
-    // substep ("odd") they are inactive: they keep the accelerations, density
-    // rates and drift corrections of the last full evaluation (the integrator
-    // still advances everyone). Active: fine particles, the interface band
-    // (pairs with a finer particle have a smaller stable step) and particles
-    // next to a body. Refinement and sorting run only on full substeps.
-    // Only valid while the substep is at most half the coarse particles' stable
-    // step, i.e. the finest h <= h0 / 2. While children's h still relaxes from
-    // 0.9 h_parent, skipping made inactive particles step ~1.8x their CFL limit
-    // (measured: exponential blow-up within 10 frames).
-    const bool multirate = params_.multirate && adaptive_ && params_.integrator == Integrator::SYMPLECTIC_EULER &&
-                           params_.density_mode == DensityMode::CONTINUITY &&
-                           min_smoothing_length() <= 0.5 * spec_.smoothing_radius * (1 + 1e-6);
-    const bool odd = multirate && (multirate_phase_ & 1) && next_active_.size() == static_cast<size_t>(num_of_particles());
+    // Multirate (adaptive resolution), a block time step in symplectic-Euler
+    // form: macro step = 2 substeps. Coarse particles away from finer ones and
+    // from bodies get their whole kick a*2dt at the synchronisation substep and
+    // are then only drifted (positions with their kicked velocity, density with
+    // the rate computed from it) through both halves: exactly symplectic Euler
+    // with step 2dt, stable when 2dt is within their CFL limit, i.e. while the
+    // finest h <= h0/2. Everyone else (fine particles, the interface band,
+    // particles next to bodies) does ordinary symplectic Euler every substep;
+    // on the mid substep only they are re-evaluated.
+    // (A first version reused stale accelerations for the second half instead;
+    // that is not symplectic and diverged after ~2.5 s.)
+    const bool mid = mr_pending_mid_ && next_active_.size() == static_cast<size_t>(num_of_particles());
+    const bool sync_multirate = !mid && params_.multirate && adaptive_ &&
+                                params_.integrator == Integrator::SYMPLECTIC_EULER &&
+                                params_.density_mode == DensityMode::CONTINUITY &&
+                                min_smoothing_length() <= 0.5 * spec_.smoothing_radius * (1 + 1e-6);
     process_interaction_queue();
-    if (!odd) {
+    mr_mode_ = mid ? 2 : (sync_multirate ? 1 : 0);
+    if (!mid) {
         active_.clear();
         if (adaptive_) apply_refinement(dt);  // split/merge between steps, never mid-integrator
         sort_particles();  // packed list: reorder by cell once per substep (never mid-integrator)
@@ -614,14 +616,10 @@ void Solver::simulation_step(real dt) {
     }
     finish_step();
     if (!bodies_.empty()) update_bodies(dt);
-    if (multirate) {
-        if (!odd) mark_multirate_active();
-        else active_.clear();
-        ++multirate_phase_;
-    } else {
-        active_.clear();
-        next_active_.clear();
-    }
+    mr_pending_mid_ = mr_mode_ == 1;  // a sync substep is always followed by its mid substep
+    active_.clear();
+    if (mr_mode_ == 0) next_active_.clear();
+    mr_mode_ = 0;
     time += dt;
     ++step_count;
 }
@@ -677,8 +675,16 @@ void Solver::step_symplectic_euler(real dt) {
     sample_due_probes();  // state and fields at time t
     const int n = num_of_particles();
     const bool cont = params_.density_mode == DensityMode::CONTINUITY;
+    if (mr_mode_ == 1) mark_multirate_active();  // who is coarse for this macro step
+    // Kick: multirate sync -> coarse particles 2 dt, others dt; mid -> others only.
+    const char* fine = mr_mode_ != 0 ? next_active_.data() : nullptr;
+    const int mode = mr_mode_;
 #pragma omp parallel for schedule(static)
-    for (int i = 0; i < n; ++i) velocities[i] += accelerations[i] * dt;
+    for (int i = 0; i < n; ++i) {
+        real k = dt;
+        if (fine && !fine[i]) k = mode == 1 ? 2 * dt : 0;
+        velocities[i] += accelerations[i] * k;
+    }
     if (cont) {
         compute_density_rates();  // with the kicked velocities (positions unchanged: neighbours still valid)
 #pragma omp parallel for schedule(static)
@@ -807,7 +813,8 @@ void Solver::rebuild_neighbors() {
         level_hash_.build_levels(positions, levels, smoothing_lengths);
         build_neighbor_lists_leveled(level_hash_, positions, smoothing_lengths, neighbors);
     } else if (adaptive) {
-        build_neighbor_lists_variable(fluid_hash_, positions, smoothing_lengths, h0, neighbors);
+        build_neighbor_lists_variable(fluid_hash_, positions, smoothing_lengths, h0, neighbors,
+                                      active_.empty() ? nullptr : &active_);
     } else {
         build_neighbor_lists(fluid_hash_, positions, h0, neighbors);
     }
@@ -826,7 +833,8 @@ void Solver::rebuild_neighbors() {
 #pragma omp parallel for schedule(static)
         for (int i = 0; i < nf; ++i) wall_view_[i] = static_cast<uint8_t>(wall_view_level(positions[i], levels[i]));
         build_cross_neighbor_lists_query_radius(boundary_hash_, boundary_positions, positions, smoothing_lengths,
-                                                boundary_neighbors, &boundary_levels_, &wall_view_);
+                                                boundary_neighbors, &boundary_levels_, &wall_view_,
+                                                active_.empty() ? nullptr : &active_);
     }
     else
         build_cross_neighbor_lists(boundary_hash_, boundary_positions, positions, h0, boundary_neighbors);
@@ -960,7 +968,7 @@ void Solver::add_pressure_acceleration() {
     // Müller et al. (2003) used m_j (p_i + p_j)/(2 rho_j rho_i). That
     // estimates only HALF of grad p (the p_i half sums to ~0 inside the fluid),
     // so water had to sit at ~2x hydrostatic pressure to hold itself up.
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(dynamic, 64)  // multirate: active particles cluster in index ranges
     for (int i = 0; i < n; ++i) {
         if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         const real di = densities[i];
@@ -1118,7 +1126,7 @@ void Solver::add_viscous_acceleration() {
     const bool walls = boff.size() == static_cast<size_t>(n) + 1;
     const size_t nbodies = bodies_.size();
 
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(dynamic, 64)  // multirate: active particles cluster in index ranges
     for (int i = 0; i < n; ++i) {
         if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         int tid = 0;
@@ -1188,7 +1196,7 @@ void Solver::add_surface_tension_acceleration() {
 
     auto grad_w = [](const KernelSet& k, const Vec3& xij, real r) { return r > 0 ? xij * (k.spiky_grad(r) / r) : Vec3{}; };
 
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(dynamic, 64)  // multirate: active particles cluster in index ranges
     for (int i = 0; i < n; ++i) {
         if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         Vec3 g{};
@@ -1205,7 +1213,7 @@ void Solver::add_surface_tension_acceleration() {
             }
         surface_normals_[i] = g;
     }
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(dynamic, 64)  // multirate: active particles cluster in index ranges
     for (int i = 0; i < n; ++i) {
         if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         const Vec3 ni = surface_normals_[i];
@@ -1258,7 +1266,7 @@ void Solver::compute_kernel_correction() {
     const real density_floor = params_.target_density * 0.1;
     auto grad_w = [](const KernelSet& k, const Vec3& xij, real r) { return r > 0 ? xij * (k.spiky_grad(r) / r) : Vec3{}; };
 
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(dynamic, 64)  // multirate: active particles cluster in index ranges
     for (int i = 0; i < n; ++i) {
         if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         const Vec3 xi = positions[i];
@@ -1313,7 +1321,7 @@ void Solver::compute_density_rates() {
 
     auto grad_w = [](const KernelSet& k, const Vec3& xij, real r) { return r > 0 ? xij * (k.spiky_grad(r) / r) : Vec3{}; };
 
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(dynamic, 64)  // multirate: active particles cluster in index ranges
     for (int i = 0; i < n; ++i) {
         if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         const Vec3 xi = positions[i];
@@ -1360,7 +1368,7 @@ void Solver::compute_xsph() {
     const real eps = params_.xsph_epsilon;
     const bool shifting = shifting_velocity_.size() == static_cast<size_t>(n);
 
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(dynamic, 64)  // multirate: active particles cluster in index ranges
     for (int i = 0; i < n; ++i) {
         if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         const Vec3 pi = positions[i];
@@ -1425,7 +1433,7 @@ void Solver::compute_particle_shifting() {
         return 1 + R * q * q * q * q;
     };
 
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(dynamic, 64)  // multirate: active particles cluster in index ranges
     for (int i = 0; i < n; ++i) {
         if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         const Vec3 xi = positions[i];
@@ -1472,7 +1480,7 @@ void Solver::compute_particle_shifting() {
     // alone (measured: shifting the normal component there inflated a still
     // column by 0.5 m). Proximity P_i = sum_j V_j W_ij s_j is smooth and
     // reaches 0 exactly one support below the surface layer.
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(dynamic, 64)  // multirate: active particles cluster in index ranges
     for (int i = 0; i < n; ++i) {
         if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         real P = masses[i] / std::max(densities[i], density_floor) * K(i, i).poly6(0) * surface_weight_[i];
@@ -1514,7 +1522,7 @@ void Solver::attract_repulse_particles() {
     const bool is_attract = interact_.attract;
     const real rho0 = params_.target_density;
 
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(dynamic, 64)  // multirate: active particles cluster in index ranges
     for (int i = 0; i < n; ++i) {
         if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         const Vec3 diff = target - positions[i];
@@ -1577,7 +1585,7 @@ void Solver::compute_activity() {
     const auto& off = neighbors.neighbor_offsets;
     const real density_floor = params_.target_density * 0.1;
     const real U = std::max(accuracy_.speed_scale, real(1e-9));
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(dynamic, 64)  // multirate: active particles cluster in index ranges
     for (int i = 0; i < n; ++i) {
         if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         Mat3 G;
@@ -2081,6 +2089,8 @@ int RealtimeDriver::compute_substeps(real delta) const {
         const int for_fps = static_cast<int>(std::floor(frame_budget / std::max(avg_step_time_sec, real(0.0001))));
         substeps = std::max(substeps, for_fps);
     }
+    // Multirate macro steps are 2 substeps of equal length: keep them inside one frame.
+    if (p.multirate && p.max_refine_level > 0 && substeps % 2) ++substeps;
     return std::clamp(substeps, 1, std::max(p.max_substeps, 1));
 }
 

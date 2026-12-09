@@ -158,6 +158,67 @@ Vec3 euler_from_rotation(const Mat3& R) {
     return {roll, yaw, pitch};
 }
 
+// ---------------------------------------------------------------- NoisySensors
+
+real NoisySensors::gauss() {
+    // xorshift64* -> two uniforms -> Box-Muller (deterministic per seed).
+    auto uni = [&]() {
+        state_ ^= state_ >> 12;
+        state_ ^= state_ << 25;
+        state_ ^= state_ >> 27;
+        return ((state_ * 2685821657736338717ULL) >> 11) * (1.0 / 9007199254740992.0);
+    };
+    const real u1 = std::max(uni(), 1e-300), u2 = uni();
+    return std::sqrt(-2 * std::log(u1)) * std::cos(2 * 3.14159265358979323846 * u2);
+}
+
+SensorReadings NoisySensors::read(const SensorReadings& s) {
+    const real t = s.time;
+    if (last_time_ < 0) {
+        held_ = s;
+        next_imu_ = next_depth_ = next_dvl_ = next_pos_ = t;
+    } else {
+        const real dt = std::max(t - last_time_, real(0));
+        accel_bias_ += gauss3(n_.accel_bias_walk * std::sqrt(dt));
+        gyro_bias_ += gauss3(n_.gyro_bias_walk * std::sqrt(dt));
+    }
+    last_time_ = t;
+    held_.time = t;
+    held_.trim_position = s.trim_position;  // the trim actuator reports its own position
+    if (t >= next_imu_) {
+        held_.specific_force = s.specific_force + accel_bias_ + gauss3(n_.accel_std);
+        held_.angular_rate = s.angular_rate + gyro_bias_ + gauss3(n_.gyro_std);
+        // Attitude error: a small random rotation about each axis.
+        const Vec3 e = gauss3(n_.attitude_std);
+        Mat3 dR = Mat3::identity();
+        dR.m[0][1] = -e.z; dR.m[0][2] = e.y;
+        dR.m[1][0] = e.z;  dR.m[1][2] = -e.x;
+        dR.m[2][0] = -e.y; dR.m[2][1] = e.x;
+        held_.orientation = dR * s.orientation;
+        next_imu_ += 1 / n_.imu_rate;
+        if (next_imu_ <= t) next_imu_ = t + 1 / n_.imu_rate;
+    }
+    if (t >= next_depth_) {
+        real d = s.depth + gauss() * n_.depth_std;
+        if (n_.depth_resolution > 0) d = std::round(d / n_.depth_resolution) * n_.depth_resolution;
+        held_.depth = d;
+        held_.pressure = s.depth != 0 ? s.pressure * d / s.depth : s.pressure;
+        next_depth_ += 1 / n_.depth_rate;
+        if (next_depth_ <= t) next_depth_ = t + 1 / n_.depth_rate;
+    }
+    if (t >= next_dvl_) {
+        held_.velocity_body = s.velocity_body + gauss3(n_.velocity_std);
+        next_dvl_ += 1 / n_.dvl_rate;
+        if (next_dvl_ <= t) next_dvl_ = t + 1 / n_.dvl_rate;
+    }
+    if (t >= next_pos_) {
+        held_.position = s.position + gauss3(n_.position_std);
+        next_pos_ += 1 / n_.position_rate;
+        if (next_pos_ <= t) next_pos_ = t + 1 / n_.position_rate;
+    }
+    return held_;
+}
+
 // ---------------------------------------------------------------- FossenVehicle
 
 FossenVehicle::FossenVehicle(const VehicleSpec& s, real surface_y) : spec_(s), surface_y_(surface_y) {

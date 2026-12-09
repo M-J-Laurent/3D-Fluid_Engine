@@ -954,6 +954,36 @@ void test_mesh_body() {
     std::remove(path.c_str());
 }
 
+void test_noisy_sensors() {
+    // Depth noise ~ depth_std (quantized), readings held between updates,
+    // gyro bias random-walks ~ walk * sqrt(T), deterministic per seed.
+    SensorNoise n;
+    NoisySensors a(n), b(n);
+    SensorReadings ideal;
+    ideal.depth = 2.0;
+    ideal.pressure = 1000 * 9.81 * 2.0;
+    double sum = 0, sum2 = 0;
+    int updates = 0;
+    double last = -1;
+    for (int k = 0; k < 20000; ++k) {  // 200 s at 100 Hz
+        ideal.time = k * 0.01;
+        const SensorReadings r = a.read(ideal);
+        const SensorReadings r2 = b.read(ideal);
+        CHECK(r.depth == r2.depth);
+        if (r.depth != last) ++updates;
+        last = r.depth;
+        sum += r.depth;
+        sum2 += r.depth * r.depth;
+    }
+    const double mean = sum / 20000, sd = std::sqrt(sum2 / 20000 - mean * mean);
+    std::printf("  depth mean %.4f sd %.4f (std %.3f), %d changes in 200 s at 20 Hz, gyro bias %.2e rad/s\n", mean, sd,
+                n.depth_std, updates, a.gyro_bias().length());
+    CHECK(std::abs(mean - 2.0) < 0.002);
+    CHECK(sd > 0.6 * n.depth_std && sd < 1.6 * n.depth_std);
+    CHECK(updates <= 4001);  // never faster than depth_rate
+    CHECK(a.gyro_bias().length() < 6 * n.gyro_bias_walk * std::sqrt(200.0));
+}
+
 void test_hash_extreme_positions() {
     // A diverged particle (huge or infinite position) must not hang the cell
     // loops: cells clamp to +-2^30, so ++x can never overflow (it hung a run).
@@ -1176,6 +1206,7 @@ const TestCase kTests[] = {
     {"mesh_body", test_mesh_body},
     {"vehicle_restoring_and_trim", test_vehicle_restoring_and_trim},
     {"vehicle_thrust_speed", test_vehicle_thrust_speed},
+    {"noisy_sensors", test_noisy_sensors},
     {"split_merge_conservation", test_split_merge_conservation},
     {"time_error_measurement", test_time_error_measurement},
     {"planner_meets_goals", test_planner_meets_goals},

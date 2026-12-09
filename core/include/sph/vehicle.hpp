@@ -137,6 +137,40 @@ private:
     Vec3 last_accel_{};
 };
 
+// Realistic sensors on top of either backend's ideal readings, so controllers
+// are tuned against what hardware delivers. Per channel: white noise (std),
+// a bias that random-walks (bias_walk per sqrt(s)), quantization, and an
+// update rate (between updates the last value is held). Defaults ~ a cheap
+// MEMS IMU + a 30 bar pressure sensor + a small DVL. Deterministic (seeded).
+struct SensorNoise {
+    real accel_std = 0.02, accel_bias_walk = 0.002;   // m/s^2, m/s^2/sqrt(s)
+    real gyro_std = 0.002, gyro_bias_walk = 0.0002;   // rad/s, rad/s/sqrt(s)
+    real attitude_std = 0.005;                        // rad (AHRS output)
+    real depth_std = 0.005, depth_resolution = 0.002; // m
+    real velocity_std = 0.01;                         // m/s (DVL)
+    real position_std = 0.5;                          // m (acoustic/GPS fix)
+    real imu_rate = 100, depth_rate = 20, dvl_rate = 5, position_rate = 1;  // Hz
+    unsigned long long seed = 12345;
+};
+
+class NoisySensors {
+public:
+    explicit NoisySensors(const SensorNoise& n = {}) : n_(n), state_(n.seed ? n.seed : 1) {}
+    // Feed the ideal reading at its time; returns what the sensors report.
+    SensorReadings read(const SensorReadings& ideal);
+    const Vec3& accel_bias() const { return accel_bias_; }
+    const Vec3& gyro_bias() const { return gyro_bias_; }
+
+private:
+    real gauss();
+    Vec3 gauss3(real s) { return {gauss() * s, gauss() * s, gauss() * s}; }
+    SensorNoise n_;
+    unsigned long long state_;
+    Vec3 accel_bias_{}, gyro_bias_{};
+    SensorReadings held_{};
+    real last_time_ = -1, next_imu_ = -1, next_depth_ = -1, next_dvl_ = -1, next_pos_ = -1;
+};
+
 // Helpers.
 Vec3 vehicle_cg(const VehicleSpec& s, real trim);          // body frame
 Mat3 vehicle_inertia_about_cg(const VehicleSpec& s, real trim);

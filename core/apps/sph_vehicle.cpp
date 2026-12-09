@@ -38,6 +38,7 @@ void usage() {
         "  --speed U         target surge speed (default 0.3 m/s)\n"
         "  --surface Y       world y of the water surface (default: config's still water, else 0)\n"
         "  --out FILE        CSV log (default: stdout every second)\n"
+        "  --noisy           the controller reads realistic sensors (noise, bias drift, rates; vehicle.hpp)\n"
         "  --threads N / --priority low|normal   as sph_run");
 }
 
@@ -72,6 +73,7 @@ int main(int argc, char** argv) {
     double T = 30, dt = 0.02, depth = 1, speed = 0.3, surface = NAN;
     int threads = 0;
     bool low_priority = true;
+    bool noisy = false;
     for (int a = 1; a < argc; ++a) {
         const std::string arg = argv[a];
         auto next = [&]() -> std::string {
@@ -86,6 +88,7 @@ int main(int argc, char** argv) {
         else if (arg == "--speed") speed = std::atof(next().c_str());
         else if (arg == "--surface") surface = std::atof(next().c_str());
         else if (arg == "--out") out_file = next();
+        else if (arg == "--noisy") noisy = true;
         else if (arg == "--threads") threads = std::atoi(next().c_str());
         else if (arg == "--priority") low_priority = next() != "normal";
         else if (arg == "--help" || arg == "-h") { usage(); return 0; }
@@ -127,19 +130,22 @@ int main(int argc, char** argv) {
     if (out) out << header << "\n";
     else std::printf("%s\n", header);
     Controller ctl;
+    sph::NoisySensors sensors;
     ctl.depth_target = depth;
     ctl.speed_target = speed;
     const long long steps = static_cast<long long>(std::ceil(T / dt));
     const double rad = 180 / 3.14159265358979;
     for (long long k = 0; k <= steps; ++k) {
-        const sph::SensorReadings s = vehicle->sense();
+        const sph::SensorReadings truth = vehicle->sense();
+        const sph::SensorReadings s = noisy ? sensors.read(truth) : truth;  // the log shows the truth
         const sph::ActuatorCommand c = ctl.step(s, dt, spec.thrusters.size());
         vehicle->command(c);
-        const sph::Vec3 e = sph::euler_from_rotation(s.orientation);
+        const sph::Vec3 e = sph::euler_from_rotation(truth.orientation);
         char row[512];
         std::snprintf(row, sizeof row, "%.4f,%.5f,%.5f,%.5f,%.5f,%.3f,%.3f,%.3f,%.5f,%.5f,%.5f,%.4f,%.3f,%.3f,%.3f",
-                      s.time, s.position.x, s.position.y, s.position.z, s.depth, e.x * rad, e.y * rad, e.z * rad,
-                      s.velocity_body.x, s.velocity_body.y, s.velocity_body.z, s.trim_position,
+                      truth.time, truth.position.x, truth.position.y, truth.position.z, truth.depth, e.x * rad,
+                      e.y * rad, e.z * rad, truth.velocity_body.x, truth.velocity_body.y, truth.velocity_body.z,
+                      truth.trim_position,
                       c.thrust.size() > 0 ? c.thrust[0] : 0.0, c.thrust.size() > 1 ? c.thrust[1] : 0.0,
                       c.thrust.size() > 2 ? c.thrust[2] : 0.0);
         if (out) out << row << "\n";

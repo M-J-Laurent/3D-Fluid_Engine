@@ -116,6 +116,28 @@ void build_cross_neighbor_lists_variable(const SpatialHash& hash, const std::vec
         out);
 }
 
+void build_cross_neighbor_lists_query_radius(const SpatialHash& hash, const std::vector<Vec3>& grid_positions,
+                                             const std::vector<Vec3>& queries, const std::vector<real>& radius,
+                                             NeighborList& out, const std::vector<uint8_t>* grid_level,
+                                             const std::vector<uint8_t>* query_level) {
+    const bool filter = grid_level && query_level;
+    build_csr_variable(
+        hash, grid_positions, queries, radius,
+        [&](int32_t i, int32_t b, real r2) {
+            return r2 < radius[i] * radius[i] && (!filter || (*grid_level)[b] == (*query_level)[i]);
+        },
+        out);
+}
+
+void build_cross_neighbor_lists_grid_radius(const SpatialHash& hash, const std::vector<Vec3>& grid_positions,
+                                            const std::vector<real>& radius, real radius_max,
+                                            const std::vector<Vec3>& queries, NeighborList& out) {
+    const std::vector<real> query_radius(queries.size(), radius_max);
+    build_csr_variable(
+        hash, grid_positions, queries, query_radius,
+        [&](int32_t, int32_t j, real r2) { return r2 < radius[j] * radius[j]; }, out);
+}
+
 void build_neighbor_lists_leveled(const SpatialHash& level_hash, const std::vector<Vec3>& positions,
                                   const std::vector<real>& h, NeighborList& out) {
     build_csr_query(

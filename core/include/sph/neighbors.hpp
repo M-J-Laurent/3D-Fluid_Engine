@@ -40,6 +40,19 @@ void build_cross_neighbor_lists_variable(const SpatialHash& hash, const std::vec
                                          const std::vector<Vec3>& queries, const std::vector<real>& h_queries,
                                          NeighborList& out);
 
+// Fluid-wall lists, where a pair exists when r is inside the FLUID particle's
+// own support (walls are sampled surfaces, see Solver::KW).
+//  query_radius: b is a neighbour of query i iff |q_i - x_b| < radius[i].
+//  Optional level filter: keep b only if grid_level[b] == query_level[i].
+void build_cross_neighbor_lists_query_radius(const SpatialHash& hash, const std::vector<Vec3>& grid_positions,
+                                             const std::vector<Vec3>& queries, const std::vector<real>& radius,
+                                             NeighborList& out, const std::vector<uint8_t>* grid_level = nullptr,
+                                             const std::vector<uint8_t>* query_level = nullptr);
+//  grid_radius: f is a neighbour of query b iff |q_b - x_f| < radius[f]; radius_max bounds radius.
+void build_cross_neighbor_lists_grid_radius(const SpatialHash& hash, const std::vector<Vec3>& grid_positions,
+                                            const std::vector<real>& radius, real radius_max,
+                                            const std::vector<Vec3>& queries, NeighborList& out);
+
 // Same results as the *_variable versions, but through a level-keyed hash
 // (SpatialHash::build_levels): candidates stay proportional to real
 // neighbours at every refinement level.

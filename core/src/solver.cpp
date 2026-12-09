@@ -211,6 +211,32 @@ void Solver::clear_boundary() {
     boundary_hash_ = SpatialHash{};
 }
 
+real Solver::wall_refine_margin(int layers) const {
+    // Fine wall sets reach this far beyond each refine region (wall_level_at).
+    if (layers <= 0) layers = static_cast<int>(std::ceil(spec_.smoothing_radius / spec_.particle_spacing));
+    return layers * spec_.particle_spacing + spec_.smoothing_radius;
+}
+
+int Solver::wall_view_level(const Vec3& x, int level) const {
+    // The finest wall set <= level that covers this particle's whole support:
+    // fine walls exist for wall points within wall_refine_margin of a region,
+    // so a particle within (margin - h0 - s0) of it has them all inside h0.
+    if (level <= 0 || boundary_levels_.empty()) return 0;
+    const real cover = wall_refine_margin(0) - spec_.smoothing_radius - spec_.particle_spacing;
+    return std::min(level, wall_level_at(x, cover));
+}
+
+int Solver::wall_level_at(const Vec3& x, real margin) const {
+    // Finest refine-region level whose box, grown by margin, contains x.
+    int l = 0;
+    if (params_.max_refine_level <= 0) return 0;
+    for (const auto& r : params_.refine_regions)
+        if (x.x >= r.lo.x - margin && x.y >= r.lo.y - margin && x.z >= r.lo.z - margin && x.x <= r.hi.x + margin &&
+            x.y <= r.hi.y + margin && x.z <= r.hi.z + margin)
+            l = std::max(l, r.level);
+    return std::min(l, params_.max_refine_level);
+}
+
 void Solver::build_container_walls(int layers) {
     clear_boundary();
     const real s = spec_.particle_spacing;
@@ -218,6 +244,7 @@ void Solver::build_container_walls(int layers) {
     const Vec3 o = lattice_origin();
     long long n[3];
     lattice_extent(n);
+    std::vector<uint8_t> levels_tmp;
     // Wall lattice points continue the fluid lattice outward: floor below
     // index 0 in y, side walls outside [0, n] in x and z, up to the box top.
     for (long long ix = -layers; ix <= n[0] + layers; ++ix)
@@ -225,10 +252,29 @@ void Solver::build_container_walls(int layers) {
             for (long long iz = -layers; iz <= n[2] + layers; ++iz) {
                 const bool inside = ix >= 0 && ix <= n[0] && iy >= 0 && iz >= 0 && iz <= n[2];
                 if (inside) continue;
-                boundary_positions.push_back(o + Vec3{ix * s, iy * s, iz * s});
-                // Same lattice as the fluid, so the same calibrated mass makes a
-                // resting wall-adjacent particle see exactly rho0.
-                boundary_masses.push_back(particle_mass_);
+                const Vec3 x = o + Vec3{ix * s, iy * s, iz * s};
+                // One complete wall per resolution level. The base wall is
+                // everywhere (same lattice and mass as the fluid, so a resting
+                // wall-adjacent particle sees exactly rho0). Near refine regions
+                // the wall is ALSO sampled at each finer level l (8^l children
+                // on the fine lattice, mass m/8^l, like fluid splitting). A fluid
+                // particle sees only the wall set of its own level (wall_view_
+                // level), so coarse fluid keeps exactly the uniform calibration
+                // and fine fluid sees a wall on its own lattice. (A single mixed
+                // wall pushed coarse fluid next to fine walls at up to 0.4 g.)
+                const int L = wall_level_at(x, wall_refine_margin(layers));
+                for (int l = 0; l <= L; ++l) {
+                    const int k = 1 << l;
+                    for (int a = 0; a < k; ++a)
+                        for (int c = 0; c < k; ++c)
+                            for (int e = 0; e < k; ++e) {
+                                const Vec3 off = l == 0 ? Vec3{}
+                                                        : Vec3{(a + 0.5) / k - 0.5, (c + 0.5) / k - 0.5, (e + 0.5) / k - 0.5} * s;
+                                boundary_positions.push_back(x + off);
+                                boundary_masses.push_back(particle_mass_ / (k * k * k));
+                                levels_tmp.push_back(static_cast<uint8_t>(l));
+                            }
+                }
             }
     // Walls are static: hash and pack them once.
     boundary_hash_.build(boundary_positions, spec_.smoothing_radius);
@@ -237,10 +283,14 @@ void Solver::build_container_walls(int layers) {
     std::vector<real> sr;
     permute(boundary_positions, order, sv);
     permute(boundary_masses, order, sr);
+    std::vector<uint8_t> sl;
+    permute(levels_tmp, order, sl);
+    boundary_levels_ = levels_tmp;
     boundary_hash_.adopt_sorted_order();
     boundary_pressures.assign(boundary_positions.size(), 0);
     boundary_densities.assign(boundary_positions.size(), params_.target_density);
-    boundary_h_.assign(boundary_positions.size(), spec_.smoothing_radius);  // walls stay at the base level
+    boundary_h_.resize(boundary_positions.size());
+    for (size_t b = 0; b < boundary_h_.size(); ++b) boundary_h_[b] = smoothing_length_of_level(boundary_levels_[b]);
 }
 
 void Solver::generate_water() {
@@ -483,9 +533,14 @@ void Solver::rebuild_neighbors() {
         boundary_neighbors.neighbor_offsets.assign(positions.size() + 1, 0);
         return;
     }
-    if (adaptive)
-        build_cross_neighbor_lists_variable(boundary_hash_, boundary_positions, boundary_h_, h0, positions,
-                                            smoothing_lengths, boundary_neighbors);
+    if (adaptive) {  // pair iff r < h_i (see KW) and b belongs to the wall set i sees
+        const int nf = num_of_particles();
+        wall_view_.resize(nf);
+#pragma omp parallel for schedule(static)
+        for (int i = 0; i < nf; ++i) wall_view_[i] = static_cast<uint8_t>(wall_view_level(positions[i], levels[i]));
+        build_cross_neighbor_lists_query_radius(boundary_hash_, boundary_positions, positions, smoothing_lengths,
+                                                boundary_neighbors, &boundary_levels_, &wall_view_);
+    }
     else
         build_cross_neighbor_lists(boundary_hash_, boundary_positions, positions, h0, boundary_neighbors);
 }
@@ -510,7 +565,7 @@ void Solver::compute_densities() {
         if (boff.size() == static_cast<size_t>(n) + 1)
             for (int k = boff[i]; k < boff[i + 1]; ++k) {
                 int b = bidx[k];
-                rho += boundary_masses[b] * KW(i).poly6(distance(pi, boundary_positions[b]));
+                rho += boundary_masses[b] * KW(i, b).poly6(distance(pi, boundary_positions[b]));
             }
         densities[i] = rho;
         pressures[i] = pressure_from_density(rho);
@@ -544,12 +599,9 @@ void Solver::compute_wall_pressures() {
     // Adami et al. (2012): Shepard-extrapolate the fluid pressure onto each wall
     // particle, plus the hydrostatic part the fluid would have at the wall:
     //   p_w = ( sum_f p_f W_wf + g . sum_f rho_f (x_w - x_f) W_wf ) / sum_f W_wf
-    if (use_level_hash())
-        build_cross_neighbor_lists_leveled(level_hash_, positions, smoothing_lengths, boundary_positions, boundary_h_,
-                                           wall_fluid_neighbors);
-    else if (params_.max_refine_level > 0)
-        build_cross_neighbor_lists_variable(fluid_hash_, positions, smoothing_lengths, spec_.smoothing_radius,
-                                            boundary_positions, boundary_h_, wall_fluid_neighbors);
+    if (params_.max_refine_level > 0)  // pair iff r < h_f (see KW)
+        build_cross_neighbor_lists_grid_radius(fluid_hash_, positions, smoothing_lengths, spec_.smoothing_radius,
+                                               boundary_positions, wall_fluid_neighbors);
     else
         build_cross_neighbor_lists(fluid_hash_, positions, boundary_positions, spec_.smoothing_radius,
                                    wall_fluid_neighbors);
@@ -565,7 +617,7 @@ void Solver::compute_wall_pressures() {
         const Vec3 xb = boundary_positions[b];
         for (int k = off[b]; k < off[b + 1]; ++k) {
             const int f = idx[k];
-            const real w = KW(f).poly6(distance(xb, positions[f]));
+            const real w = KW(f, b).poly6(distance(xb, positions[f]));
             sw += w;
             sp += pressures[f] * w;
             srx += (xb - positions[f]) * (densities[f] * w);
@@ -639,7 +691,7 @@ void Solver::add_pressure_acceleration() {
                     const real db = std::max(boundary_densities[b], density_floor);
                     term_b = boundary_pressures[b] / (db * db);
                 }
-                const Vec3 g = direction * (boundary_masses[b] * (term_i + term_b) * KW(i).spiky_grad(d_safe));
+                const Vec3 g = direction * (boundary_masses[b] * (term_i + term_b) * KW(i, b).spiky_grad(d_safe));
                 acc += corrected ? kernel_correction_[i] * g : g;
             }
         if (consistent_interfaces) {
@@ -654,6 +706,17 @@ void Solver::add_pressure_acceleration() {
                 spread += w * std::abs(smoothing_lengths[j] - smoothing_lengths[i]);
                 weight += w;
             }
+            // Wall particles of another resolution count too: next to a fine
+            // wall the symmetric wall sum is off by up to 0.4 g at rest
+            // (measured), while the difference form is exact for hydrostatic p.
+            if (boff.size() == static_cast<size_t>(n) + 1)
+                for (int kk = boff[i]; kk < boff[i + 1]; ++kk) {
+                    const int b = bidx[kk];
+                    const real w = boundary_masses[b] / params_.target_density *
+                                   KW(i, b).poly6(distance(pi, boundary_positions[b]));
+                    spread += w * std::abs(boundary_h_[b] - smoothing_lengths[i]);
+                    weight += w;
+                }
             const real beta = weight > 0 ? smoothstep(0.01, 0.05, spread / (smoothing_lengths[i] * weight)) : 0;
             if (beta > 0) {
                 // a_i = -(1/rho_i) sum_j V_j (p_j - p_i) L_i grad_i W_ij  (+ walls with
@@ -669,7 +732,7 @@ void Solver::add_pressure_acceleration() {
                     for (int kk = boff[i]; kk < boff[i + 1]; ++kk) {
                         const int b = bidx[kk];
                         const Vec3 xib = pi - boundary_positions[b];
-                        sum += grad_w(KW(i), xib, xib.length()) *
+                        sum += grad_w(KW(i, b), xib, xib.length()) *
                                (boundary_masses[b] / std::max(boundary_densities[b], density_floor) *
                                 (boundary_pressures[b] - pressures[i]));
                     }
@@ -729,8 +792,8 @@ void Solver::add_viscous_acceleration() {
                 const int b = bidx[k];
                 const Vec3 xib = pi - boundary_positions[b];
                 const real r = xib.length();
-                force -= vi * (boundary_masses[b] / di * KW(i).visc_laplacian(r));
-                if (alpha > 0) art_accel += monaghan(KW(i), xib, vi, r, boundary_masses[b], di);
+                force -= vi * (boundary_masses[b] / di * KW(i, b).visc_laplacian(r));
+                if (alpha > 0) art_accel += monaghan(KW(i, b), xib, vi, r, boundary_masses[b], di);
             }
         accelerations[i] += force * (mu / di) + art_accel;
     }
@@ -775,7 +838,7 @@ void Solver::add_surface_tension_acceleration() {
             for (int k = boff[i]; k < boff[i + 1]; ++k) {
                 const int b = bidx[k];
                 const Vec3 xib = positions[i] - boundary_positions[b];
-                g += grad_w(KW(i), xib, xib.length()) * (boundary_masses[b] / params_.target_density);
+                g += grad_w(KW(i, b), xib, xib.length()) * (boundary_masses[b] / params_.target_density);
             }
         surface_normals_[i] = g;
     }
@@ -849,8 +912,8 @@ void Solver::compute_kernel_correction() {
                 const Vec3 xib = xi - boundary_positions[b];
                 const real r = xib.length();
                 const real vb = boundary_masses[b] / params_.target_density;
-                M += Mat3::outer(grad_w(KW(i), xib, r), boundary_positions[b] - xi) * vb;
-                coverage += vb * KW(i).poly6(r);
+                M += Mat3::outer(grad_w(KW(i, b), xib, r), boundary_positions[b] - xi) * vb;
+                coverage += vb * KW(i, b).poly6(r);
             }
         const real w = smoothstep(0.75, 0.95, coverage);
         Mat3 L;
@@ -914,7 +977,7 @@ void Solver::compute_density_rates() {
             for (int k = boff[i]; k < boff[i + 1]; ++k) {
                 const int b = bidx[k];
                 const Vec3 xib = xi - boundary_positions[b];
-                const Vec3 gwb = grad_w(KW(i), xib, xib.length());
+                const Vec3 gwb = grad_w(KW(i, b), xib, xib.length());
                 d += boundary_masses[b] * vi.dot(corrected ? kernel_correction_[i] * gwb : gwb);
             }
         density_rates[i] = d + delta_c * diffusion;
@@ -1005,7 +1068,7 @@ void Solver::compute_particle_shifting() {
         if (walls)
             for (int k = boff[i]; k < boff[i + 1]; ++k) {
                 const int b = bidx[k];
-                const KernelSet kb = KW(i);
+                const KernelSet kb = KW(i, b);
                 const Vec3 xib = xi - boundary_positions[b];
                 const real r = xib.length();
                 const real vb = boundary_masses[b] / params_.target_density;
@@ -1337,8 +1400,10 @@ void Solver::apply_refinement(real dt) {
     const bool use_activity = params_.refine_activity > 0 && activity_.size() == static_cast<size_t>(n);
     const real h0 = spec_.smoothing_radius;
     const real s0 = spec_.particle_spacing;
-    // Walls are base-resolution particles: don't refine within h0 + s0 of them
-    // (a fine particle there would see too few wall particles).
+    // Walls are refined only next to refine regions (build_container_walls):
+    // elsewhere a fine particle within h0 + s0 of a wall would see too few
+    // wall particles, so refinement there is allowed only up to the local
+    // wall level.
     const Vec3 lo = params_.boundary_pos - params_.boundary_dim * 0.5 + Vec3{h0 + s0, h0 + s0, h0 + s0};
     const Vec3 hi = params_.boundary_pos + params_.boundary_dim * 0.5 - Vec3{h0 + s0, h0 + s0, h0 + s0};
     auto near_wall = [&](const Vec3& x) {
@@ -1363,7 +1428,7 @@ void Solver::apply_refinement(real dt) {
         // Refine: inside a region below its level, or active.
         int want_up = region_level(x, 0);
         if (use_activity && a > params_.refine_activity) want_up = std::max(want_up, cur + 1);
-        if (want_up > cur && cur < max_level && !near_wall(x)) {
+        if (want_up > cur && cur < max_level && !(near_wall(x) && cur + 1 > wall_view_level(x, cur + 1))) {
             split[i] = 1;
             continue;
         }

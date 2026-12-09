@@ -284,16 +284,28 @@ private:
     std::vector<real> surface_weight_;     // 1 on the free surface, 0 inside (scratch)
     std::vector<real> activity_;
     std::vector<char> merge_wanted_;
-    std::vector<real> boundary_h_;  // smoothing length per wall particle (base level)
+    std::vector<real> boundary_h_;  // smoothing length per wall particle (finer near refine regions)
+    std::vector<uint8_t> boundary_levels_;  // refinement level per wall particle
     // Pair kernel with the symmetric h_ij = (h_i + h_j) / 2 (built on the fly:
     // a few multiplications). Without adaptive resolution every h is the base h.
     KernelSet K(int i, int j) const {
         return adaptive_ ? KernelSet(0.5 * (smoothing_lengths[i] + smoothing_lengths[j])) : kernels_;
     }
-    KernelSet KW(int i) const {  // fluid i - wall particle (walls stay at the base h)
-        return adaptive_ ? KernelSet(0.5 * (smoothing_lengths[i] + spec_.smoothing_radius)) : kernels_;
+    // Fluid i - wall particle b: the FLUID particle's h. A wall is a sampled
+    // surface, not a particle with its own resolution, so its contributions
+    // must use the same kernel as i's fluid sums (fluid-wall averages with a
+    // fine wall's h made relaxing children see a lopsided wall: 25 m/s^2 at
+    // rest, measured 2026-12-09). Walls are static, so no symmetry is lost.
+    // boundary_h_[b] still bounds the search radius.
+    KernelSet KW(int i, int b) const {
+        (void)b;
+        return adaptive_ ? KernelSet(smoothing_lengths[i]) : kernels_;
     }
     bool adaptive_ = false;
+    int wall_level_at(const Vec3& x, real margin) const;
+    real wall_refine_margin(int layers) const;
+    int wall_view_level(const Vec3& x, int level) const;
+    std::vector<uint8_t> wall_view_;  // per fluid particle: the wall level it sees (rebuild_neighbors)
     void merge_particles();
     void compute_activity();
     uint64_t rng_state_;

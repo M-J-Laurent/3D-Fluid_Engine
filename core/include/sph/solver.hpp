@@ -239,6 +239,9 @@ public:
     void compute_particle_shifting();  // shifting_velocity_ at the current positions
     const std::vector<Vec3>& shifting_velocity() const { return shifting_velocity_; }
     const std::vector<Body>& bodies() const { return bodies_; }
+    // Per boundary particle: body index (-1 = container wall) and resolution level.
+    const std::vector<int16_t>& boundary_body() const { return boundary_body_; }
+    const std::vector<uint8_t>& boundary_levels() const { return boundary_levels_; }
     int body_index(const std::string& name) const;
     // External load on a FREE body (world frame; force at the CoM, torque about it).
     void set_body_load(int k, const Vec3& force, const Vec3& torque);

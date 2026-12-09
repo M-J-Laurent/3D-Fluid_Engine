@@ -1,4 +1,4 @@
-#include "fluid_sim.hpp"
+﻿#include "fluid_sim.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -9,6 +9,7 @@
 #include <godot_cpp/classes/immediate_mesh.hpp>
 #include <godot_cpp/classes/mesh.hpp>
 #include <godot_cpp/classes/project_settings.hpp>
+#include <godot_cpp/classes/box_mesh.hpp>
 #include <godot_cpp/classes/sphere_mesh.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
@@ -124,6 +125,7 @@ void FluidSim::build_visuals() {
     buffer_.resize(static_cast<int64_t>(solver_->num_of_particles()) * 16);
 
     draw_walls();
+    build_body_visuals();
 
     if (!marker_node_) {
         marker_node_ = memnew(MeshInstance3D);
@@ -145,6 +147,56 @@ void FluidSim::build_visuals() {
     marker_node_->set_visible(false);
 
     update_particle_buffer();
+}
+
+void FluidSim::build_body_visuals() {
+    // Bodies are drawn as their base-level boundary particles (grey cubes of
+    // the lattice spacing), so a towed or free body is visible as it moves.
+    body_particles_.clear();
+    const auto& owner = solver_->boundary_body();
+    const auto& lv = solver_->boundary_levels();
+    for (size_t b = 0; b < owner.size(); ++b)
+        if (owner[b] >= 0 && (lv.empty() || lv[b] == 0)) body_particles_.push_back(static_cast<int>(b));
+    if (body_particles_.empty()) {
+        if (bodies_node_) bodies_node_->set_visible(false);
+        return;
+    }
+    if (!bodies_node_) {
+        bodies_node_ = memnew(MultiMeshInstance3D);
+        bodies_node_->set_name("Bodies");
+        add_child(bodies_node_);
+    }
+    Ref<BoxMesh> cube;
+    cube.instantiate();
+    const float s = static_cast<float>(solver_->spec().particle_spacing);
+    cube->set_size(Vector3(s, s, s));
+    Ref<StandardMaterial3D> mat;
+    mat.instantiate();
+    mat->set_albedo(Color(0.55f, 0.55f, 0.6f));
+    mat->set_roughness(0.6f);
+    cube->surface_set_material(0, mat);
+    body_multimesh_.instantiate();
+    body_multimesh_->set_transform_format(MultiMesh::TRANSFORM_3D);
+    body_multimesh_->set_mesh(cube);
+    body_multimesh_->set_instance_count(static_cast<int>(body_particles_.size()));
+    bodies_node_->set_multimesh(body_multimesh_);
+    bodies_node_->set_visible(true);
+    body_buffer_.resize(static_cast<int64_t>(body_particles_.size()) * 12);
+    update_body_buffer();
+}
+
+void FluidSim::update_body_buffer() {
+    if (body_multimesh_.is_null() || body_particles_.empty()) return;
+    float* w = body_buffer_.ptrw();
+    const auto& bp = solver_->boundary_positions;
+    for (size_t k = 0; k < body_particles_.size(); ++k) {
+        const sph::Vec3& p = bp[body_particles_[k]];
+        float* o = w + k * 12;
+        o[0] = 1; o[1] = 0; o[2] = 0; o[3] = static_cast<float>(p.x);
+        o[4] = 0; o[5] = 1; o[6] = 0; o[7] = static_cast<float>(p.y);
+        o[8] = 0; o[9] = 0; o[10] = 1; o[11] = static_cast<float>(p.z);
+    }
+    body_multimesh_->set_buffer(body_buffer_);
 }
 
 void FluidSim::draw_walls() {
@@ -202,6 +254,7 @@ void FluidSim::_physics_process(double delta) {
 void FluidSim::_process(double) {
     if (!solver_) return;
     update_particle_buffer();
+    update_body_buffer();
     update_interaction_marker();
 }
 

@@ -895,6 +895,65 @@ void test_vehicle_thrust_speed() {
     CHECK(std::fabs(s.specific_force.y - spec.gravity) < 0.05);
 }
 
+void write_box_stl(const std::string& path, Vec3 lo, Vec3 hi) {
+    // 12 outward-facing triangles, binary STL.
+    const Vec3 v[8] = {{lo.x, lo.y, lo.z}, {hi.x, lo.y, lo.z}, {hi.x, hi.y, lo.z}, {lo.x, hi.y, lo.z},
+                       {lo.x, lo.y, hi.z}, {hi.x, lo.y, hi.z}, {hi.x, hi.y, hi.z}, {lo.x, hi.y, hi.z}};
+    const int f[12][3] = {{0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7}, {0, 1, 5}, {0, 5, 4},
+                          {3, 6, 2}, {3, 7, 6}, {0, 4, 7}, {0, 7, 3}, {1, 2, 6}, {1, 6, 5}};
+    std::ofstream o(path, std::ios::binary);
+    char header[80] = {};
+    o.write(header, 80);
+    const uint32_t n = 12;
+    o.write(reinterpret_cast<const char*>(&n), 4);
+    for (const auto& t : f) {
+        const float zero[3] = {0, 0, 0};
+        o.write(reinterpret_cast<const char*>(zero), 12);
+        for (int k = 0; k < 3; ++k) {
+            const float p[3] = {static_cast<float>(v[t[k]].x), static_cast<float>(v[t[k]].y), static_cast<float>(v[t[k]].z)};
+            o.write(reinterpret_cast<const char*>(p), 12);
+        }
+        const uint16_t attr = 0;
+        o.write(reinterpret_cast<const char*>(&attr), 2);
+    }
+}
+
+void test_mesh_body() {
+    // An STL box (in mm, scale 0.001) must match the analytic BOX body: mass
+    // properties, depth, and the buoyancy it feels in still water.
+    const std::string path = "test_box_mesh.stl";
+    const double h = 0.2288;
+    write_box_stl(path, {-h * 1000, -h * 1000, -h * 1000}, {h * 1000, h * 1000, h * 1000});
+    TriangleMesh m;
+    std::string err;
+    CHECK(load_stl(path, 0.001, m, &err));
+    CHECK(m.triangle_count() == 12 && m.vertices.size() == 8);
+    CHECK(std::abs(m.volume - 8 * h * h * h) < 1e-6);
+    CHECK(m.centroid.length() < 1e-6);
+    CHECK(std::abs(m.unit_inertia.m[0][0] - (h * h + h * h) / 3) < 1e-6);
+    CHECK(m.contains({0.1, -0.1, 0.05}) && !m.contains({0.3, 0, 0}));
+    CHECK(std::abs(m.signed_depth({0.1, 0, 0}) - (h - 0.1)) < 1e-5);
+    CHECK(std::abs(m.projected_area({1, 0, 0}) - 4 * h * h) < 1e-6);
+
+    SimParams p;
+    p.order_of_inacuracy = 25.7;
+    p.boundary_dim = {1.6, 1.6, 1.6};
+    p.fluid_dim = {1.6, 1.4, 1.6};
+    p.fluid_pos = {0, -0.1, 0};
+    p.calibrate_time_error = false;
+    p.body_stats_start = 0.5;
+    CHECK(set_param(p, "body", "block mesh 0 -0.2 0 file=" + path + " scale=0.001", &err));
+    Solver s(p);
+    s.generate_water();
+    RealtimeDriver d(s);
+    for (int f = 0; f < 90; ++f) d.tick(1.0 / 60);
+    const double expected = p.target_density * p.gravConstant * std::pow(4 * s.spec().particle_spacing, 3);
+    const Vec3 F = s.bodies()[0].mean_force();
+    std::printf("  mesh box buoyancy %.1f N (expected %.1f N)\n", F.y, expected);
+    CHECK(std::abs(F.y / expected - 1) < 0.03);
+    std::remove(path.c_str());
+}
+
 void test_hash_extreme_positions() {
     // A diverged particle (huge or infinite position) must not hang the cell
     // loops: cells clamp to +-2^30, so ++x can never overflow (it hung a run).
@@ -1114,6 +1173,7 @@ const TestCase kTests[] = {
     {"hash_extreme_positions", test_hash_extreme_positions},
     {"body_spec_roundtrip", test_body_spec_roundtrip},
     {"body_buoyancy", test_body_buoyancy},
+    {"mesh_body", test_mesh_body},
     {"vehicle_restoring_and_trim", test_vehicle_restoring_and_trim},
     {"vehicle_thrust_speed", test_vehicle_thrust_speed},
     {"split_merge_conservation", test_split_merge_conservation},

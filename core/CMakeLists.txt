@@ -7,6 +7,7 @@ add_library(sph_core_obj OBJECT
   src/fluid_spec.cpp
   src/interaction.cpp
   src/io.cpp
+  src/mesh.cpp
   src/neighbors.cpp
   src/params.cpp
   src/probes.cpp

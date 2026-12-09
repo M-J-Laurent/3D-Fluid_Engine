@@ -174,6 +174,9 @@ body = raft  box       0    0.25 0   0.34 0.23 0.34  motion=FREE density=500
 body = hull  cylinder  0   -0.4 0   0.1 0.6 axis=x motion=FREE density=1000
 ```
 
+CAD hulls load from STL (binary or ASCII), scaled to metres; the mesh's volume centroid goes to the given
+point: `body = hull mesh 0 -0.3 0 file=hull.stl scale=0.001 motion=FREE density=1000`.
+
 - **FIXED**: an obstacle.
 - **PRESCRIBED**: towed at a set velocity, reached with a smooth ramp.
 - **FREE**: moved by the fluid forces plus gravity (6-DOF rigid body).

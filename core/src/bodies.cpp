@@ -36,6 +36,7 @@ const char* to_string(BodyShape s) {
         case BodyShape::SPHERE: return "sphere";
         case BodyShape::BOX: return "box";
         case BodyShape::CYLINDER: return "cylinder";
+        case BodyShape::MESH: return "mesh";
     }
     return "?";
 }
@@ -74,8 +75,10 @@ bool parse_body_spec(const std::string& text, BodySpec& out, std::string* err) {
         b.shape = BodyShape::CYLINDER;
         if (!(num(b.radius) && num(b.half_length)) || !(b.radius > 0 && b.half_length > 0))
             return fail("cylinder expects radius and half_length > 0");
+    } else if (shape == "mesh") {
+        b.shape = BodyShape::MESH;
     } else {
-        return fail("unknown shape '" + shape + "' (sphere, box, cylinder)");
+        return fail("unknown shape '" + shape + "' (sphere, box, cylinder, mesh)");
     }
     for (; k < tok.size(); ++k) {
         const std::string& t = tok[k];
@@ -93,6 +96,10 @@ bool parse_body_spec(const std::string& text, BodySpec& out, std::string* err) {
             if (!to_real(val, b.ramp_time) || b.ramp_time < 0) return fail("ramp expects a time >= 0");
         } else if (key == "density") {
             if (!to_real(val, b.density) || !(b.density > 0)) return fail("density expects a value > 0");
+        } else if (key == "file") {
+            b.mesh_file = val;
+        } else if (key == "scale") {
+            if (!to_real(val, b.mesh_scale) || !(b.mesh_scale > 0)) return fail("scale expects a value > 0");
         } else if (key == "ref_cd") {
             if (!to_real(val, b.ref_cd) || b.ref_cd < 0) return fail("ref_cd expects a value >= 0");
         } else if (key == "axis") {
@@ -103,6 +110,13 @@ bool parse_body_spec(const std::string& text, BodySpec& out, std::string* err) {
         } else {
             return fail("unknown option '" + key + "'");
         }
+    }
+    if (b.shape == BodyShape::MESH) {
+        if (b.mesh_file.empty()) return fail("mesh needs file=PATH");
+        auto m = std::make_shared<TriangleMesh>();
+        std::string e;
+        if (!load_stl(b.mesh_file, b.mesh_scale, *m, &e)) return fail(e);
+        b.mesh = m;
     }
     out = b;
     return true;
@@ -117,6 +131,7 @@ std::string format_body_spec(const BodySpec& b) {
         case BodyShape::CYLINDER:
             s += " " + fmt(b.radius) + " " + fmt(b.half_length) + " axis=" + std::string(1, "xyz"[b.axis]);
             break;
+        case BodyShape::MESH: s += " file=" + b.mesh_file + " scale=" + fmt(b.mesh_scale); break;
     }
     s += std::string(" motion=") + to_string(b.motion);
     if (b.motion == BodyMotion::PRESCRIBED)
@@ -137,6 +152,7 @@ real body_depth(const BodySpec& b, const Vec3& p) {
             const real radial = std::sqrt(std::max(real(0), p.length_squared() - along * along));
             return std::min(b.radius - radial, b.half_length - std::fabs(along));
         }
+        case BodyShape::MESH: return b.mesh ? b.mesh->signed_depth(p + b.mesh->centroid) : -1;
     }
     return -1;
 }
@@ -148,6 +164,7 @@ real body_volume(const BodySpec& b) {
         case BodyShape::SPHERE: return 4.0 / 3.0 * kPi * b.radius * b.radius * b.radius;
         case BodyShape::BOX: return 8 * b.half.x * b.half.y * b.half.z;
         case BodyShape::CYLINDER: return kPi * b.radius * b.radius * 2 * b.half_length;
+        case BodyShape::MESH: return b.mesh ? b.mesh->volume : 0;
     }
     return 0;
 }
@@ -163,6 +180,7 @@ real body_frontal_area(const BodySpec& b, const Vec3& direction) {
             const real da = std::fabs(d[b.axis]);
             return kPi * b.radius * b.radius * da + 4 * b.radius * b.half_length * std::sqrt(std::max(real(0), 1 - da * da));
         }
+        case BodyShape::MESH: return b.mesh ? b.mesh->projected_area(d) : 0;
     }
     return 0;
 }
@@ -186,6 +204,9 @@ Mat3 body_unit_inertia(const BodySpec& b) {
             for (int a = 0; a < 3; ++a) I.m[a][a] = a == b.axis ? ia : ip;
             break;
         }
+        case BodyShape::MESH:
+            if (b.mesh) I = b.mesh->unit_inertia;
+            break;
     }
     return I;
 }
@@ -197,6 +218,13 @@ Vec3 body_half_extent(const BodySpec& b) {
         case BodyShape::CYLINDER: {
             Vec3 e{b.radius, b.radius, b.radius};
             e[b.axis] = b.half_length;
+            return e;
+        }
+        case BodyShape::MESH: {
+            if (!b.mesh) return {};
+            Vec3 e;
+            for (int a = 0; a < 3; ++a)
+                e[a] = std::max(b.mesh->hi[a] - b.mesh->centroid[a], b.mesh->centroid[a] - b.mesh->lo[a]);
             return e;
         }
     }

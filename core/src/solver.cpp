@@ -1665,7 +1665,7 @@ real Solver::target_smoothing_length(int i) const {
     const int lv = levels[i];
     const real h0 = spec_.smoothing_radius;
     real target = smoothing_length_of_level(lv);
-    if (lv == 0 || params_.refine_regions.empty()) return target;
+    if (lv == 0 || params_.refine_regions.empty() || !(params_.refine_blend_width > 0)) return target;
     // Inside a region: blend from the base h at the region's edge to the
     // level's h one base-h inside it (no 2x jump across the boundary).
     real depth = -1;
@@ -1676,7 +1676,7 @@ real Solver::target_smoothing_length(int i) const {
         depth = std::max(depth, d);
     }
     if (depth < 0) return target;  // refined by activity, not by a region
-    return h0 + (target - h0) * smoothstep(0.0, h0, depth);
+    return h0 + (target - h0) * smoothstep(0.0, params_.refine_blend_width * h0, depth);
 }
 
 void Solver::apply_refinement(real dt) {

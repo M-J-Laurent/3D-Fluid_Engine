@@ -224,6 +224,11 @@ struct SimParams {
     // Resource bound for adaptive refinement: splits stop once the fluid has
     // this many particles (0 = no limit; raise it for HPC runs).
     int max_particles = 1000000;
+    // Inside a refine region, h blends from the base h at the edge to the
+    // level's h over refine_blend_width * h0 (smooth size change); 0 = no blend.
+    // Measured 2026-12-09 (adaptive_tank, 6 s): width 1 -> refined block -1.1%,
+    // 121 neighbours; width 0 -> -6.5%, 56 neighbours, 32% faster.
+    real refine_blend_width = 1;
     AdaptiveSearch adaptive_search = AdaptiveSearch::BASE_GRID;
     InterfacePressure interface_pressure = InterfacePressure::CONSISTENT;
 

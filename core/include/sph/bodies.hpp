@@ -9,6 +9,9 @@
 //   body = NAME sphere   cx cy cz  r                     [options]
 //   body = NAME box      cx cy cz  hx hy hz              [options]   (half extents)
 //   body = NAME cylinder cx cy cz  r  half_length axis=x|y|z  [options]
+//   body = NAME mesh     cx cy cz  file=hull.stl [scale=0.001]  [options]
+//          (CAD mesh, STL binary/ASCII; its volume centroid is placed at c;
+//           scale converts the file's units to metres, e.g. mm -> 0.001)
 // options:
 //   motion=FIXED (default) | PRESCRIBED | FREE
 //   velocity=vx,vy,vz   PRESCRIBED: towing velocity, reached smoothly over ramp=T s
@@ -16,14 +19,16 @@
 //   density=RHO         FREE: body density in kg/m^3 (default 1000, neutral)
 //   ref_cd=CD           reference drag coefficient (sph_study reports the error against it)
 
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "sph/mesh.hpp"
 #include "sph/vec3.hpp"
 
 namespace sph {
 
-enum class BodyShape { SPHERE, BOX, CYLINDER };
+enum class BodyShape { SPHERE, BOX, CYLINDER, MESH };
 inline constexpr int kMaxBodies = 16;
 enum class BodyMotion { FIXED, PRESCRIBED, FREE };
 
@@ -35,6 +40,9 @@ struct BodySpec {
     real radius = 0;    // SPHERE, CYLINDER
     real half_length = 0;  // CYLINDER
     int axis = 0;       // CYLINDER: 0 = x, 1 = y, 2 = z
+    std::string mesh_file;  // MESH
+    real mesh_scale = 1;    // MESH: file units -> metres
+    std::shared_ptr<const TriangleMesh> mesh;  // MESH, loaded at parse time
     BodyMotion motion = BodyMotion::FIXED;
     Vec3 velocity{};    // PRESCRIBED
     real ramp_time = 0.5;

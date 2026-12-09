@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 // FluidSim: Godot node that runs the C++ SPH core and renders it.
 //
 // Physics runs in _physics_process through sph::RealtimeDriver (fixed delta,
@@ -17,6 +17,8 @@
 // to_global() to convert.
 
 #include <memory>
+
+#include <vector>
 
 #include <godot_cpp/classes/mesh_instance3d.hpp>
 #include <godot_cpp/classes/multi_mesh.hpp>
@@ -146,6 +148,12 @@ private:
 
     MultiMeshInstance3D* particles_node_ = nullptr;
     Ref<MultiMesh> multimesh_;
+    MultiMeshInstance3D* bodies_node_ = nullptr;  // solid bodies (base-level boundary particles)
+    Ref<MultiMesh> body_multimesh_;
+    PackedFloat32Array body_buffer_;
+    std::vector<int> body_particles_;
+    void build_body_visuals();
+    void update_body_buffer();
     MeshInstance3D* walls_node_ = nullptr;
     MeshInstance3D* marker_node_ = nullptr;
     PackedFloat32Array buffer_;

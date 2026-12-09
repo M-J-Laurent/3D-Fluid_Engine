@@ -199,6 +199,7 @@ const std::map<std::string, Setter>& setters() {
         {"time_calibration_horizon", real_field(&SimParams::time_calibration_horizon)},
         {"max_refine_level", int_field(&SimParams::max_refine_level)},
         {"max_particles", int_field(&SimParams::max_particles)},
+        {"refine_blend_width", real_field(&SimParams::refine_blend_width)},
         {"body_stats_start", real_field(&SimParams::body_stats_start)},
         {"refine_activity", real_field(&SimParams::refine_activity)},
         {"coarsen_activity", real_field(&SimParams::coarsen_activity)},

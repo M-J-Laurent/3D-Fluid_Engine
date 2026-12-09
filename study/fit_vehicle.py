@@ -181,6 +181,9 @@ def main():
     ap.add_argument("--ramp", type=float, default=1.0)
     ap.add_argument("--duration", type=float, default=8.0)
     ap.add_argument("--dial", type=float, default=None, help="override order_of_inacuracy")
+    ap.add_argument("--ittc", type=float, default=None, metavar="U",
+                    help="add ITTC-1957 skin friction (evaluated at speed U m/s) to the surge quadratic damping")
+    ap.add_argument("--nu", type=float, default=1.0e-6, help="kinematic viscosity for --ittc (fresh water 20 C: 1.0e-6)")
     ap.add_argument("--run", action="store_true")
     ap.add_argument("--timeout", type=int, default=40, help="minutes per local run")
     ap.add_argument("--slurm", metavar="DIR")
@@ -274,6 +277,17 @@ def main():
     if 3 not in measured:
         lin[3] = 0.1 * lin[4]
         quad[3] = 0.1 * quad[4]
+    if a.ittc:
+        # SPH can't resolve the boundary layer at vehicle Reynolds numbers, so the
+        # towed surge drag is form drag only. ITTC-1957 friction line:
+        # Cf = 0.075 / (log10 Re - 2)^2, F = 1/2 rho U^2 S Cf  ->  d_q += 1/2 rho S Cf.
+        re_l = a.ittc * L / a.nu
+        cf = 0.075 / (math.log10(re_l) - 2) ** 2
+        S = 2 * math.pi * r * L + 2 * math.pi * r * r  # wetted area of the cylinder
+        extra = 0.5 * rho * S * cf
+        quad[0] += extra
+        print(f"# ITTC-1957 skin friction at {a.ittc} m/s: Re {re_l:.3g}, Cf {cf:.4g}, wetted area {S:.4g} m^2"
+              f" -> surge d_q += {extra:.4g}")
     names = ["surge", "heave", "sway", "roll", "yaw", "pitch"]
     print(f"# vehicle coefficients (hull r {r} m, L {L} m). Measured: "
           + ", ".join(names[k] for k in sorted(measured)) + "; the rest are slender-body ESTIMATES")

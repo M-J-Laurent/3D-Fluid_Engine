@@ -8,35 +8,28 @@
 namespace sph {
 
 namespace {
-// CSR build in ONE query pass: each thread appends to its own buffer over a
-// contiguous range of i (static schedule), then the buffers are copied into
-// place. Output is identical for any thread count (same as count-then-fill),
-// but every candidate is visited once instead of twice.
+// CSR build in ONE query pass, load-balanced: the queries are cut into fixed
+// chunks taken dynamically by the threads; each chunk appends to its own
+// buffer, then the buffers are copied into place. Output is identical for
+// any thread count (chunk boundaries don't depend on it). Dynamic chunks
+// matter when the work per query is uneven (multirate masks, refinement).
 // query(i, emit) must call emit(j) for each neighbour j of i.
 template <typename Query>
 void build_csr_query(int32_t n, Query query, NeighborList& out) {
     out.neighbor_offsets.assign(static_cast<size_t>(n) + 1, 0);
-    int threads = 1;
-#ifdef _OPENMP
-    threads = omp_get_max_threads();
-#endif
+    constexpr int32_t kChunk = 256;
+    const int32_t chunks = (n + kChunk - 1) / kChunk;
     // Kept between calls (no re-growth). thread_local = one set per CALLING
     // thread; bound by reference here so the workers all share the caller's.
     static thread_local std::vector<std::vector<int32_t>> buffers_of_caller;
     auto& buffers = buffers_of_caller;
-    buffers.resize(threads);
-    std::vector<int32_t> first(threads, -1);
-#pragma omp parallel num_threads(threads)
-    {
-        int t = 0;
-#ifdef _OPENMP
-        t = omp_get_thread_num();
-#endif
-        auto& buf = buffers[t];
+    if (static_cast<int32_t>(buffers.size()) < chunks) buffers.resize(chunks);
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int32_t c = 0; c < chunks; ++c) {
+        auto& buf = buffers[c];
         buf.clear();
-#pragma omp for schedule(static)
-        for (int32_t i = 0; i < n; ++i) {
-            if (first[t] < 0) first[t] = i;
+        const int32_t end = std::min(n, (c + 1) * kChunk);
+        for (int32_t i = c * kChunk; i < end; ++i) {
             const size_t start = buf.size();
             query(i, [&](int32_t j) { buf.push_back(j); });
             out.neighbor_offsets[i + 1] = static_cast<int32_t>(buf.size() - start);
@@ -44,10 +37,9 @@ void build_csr_query(int32_t n, Query query, NeighborList& out) {
     }
     for (int32_t i = 0; i < n; ++i) out.neighbor_offsets[i + 1] += out.neighbor_offsets[i];
     out.neighbor_indices.resize(out.neighbor_offsets[n]);
-#pragma omp parallel for schedule(static, 1) num_threads(threads)
-    for (int t = 0; t < threads; ++t)
-        if (first[t] >= 0)
-            std::copy(buffers[t].begin(), buffers[t].end(), out.neighbor_indices.begin() + out.neighbor_offsets[first[t]]);
+#pragma omp parallel for schedule(dynamic, 4)
+    for (int32_t c = 0; c < chunks; ++c)
+        std::copy(buffers[c].begin(), buffers[c].end(), out.neighbor_indices.begin() + out.neighbor_offsets[c * kChunk]);
 }
 
 void build_csr(const SpatialHash& hash, const std::vector<Vec3>& grid_positions, const std::vector<Vec3>& queries,
@@ -143,11 +135,15 @@ void build_cross_neighbor_lists_query_radius(const SpatialHash& hash, const std:
 
 void build_cross_neighbor_lists_grid_radius(const SpatialHash& hash, const std::vector<Vec3>& grid_positions,
                                             const std::vector<real>& radius, real radius_max,
-                                            const std::vector<Vec3>& queries, NeighborList& out) {
-    const std::vector<real> query_radius(queries.size(), radius_max);
+                                            const std::vector<Vec3>& queries, NeighborList& out,
+                                            const std::vector<char>* active) {
+    std::vector<real> query_radius(queries.size(), radius_max);
+    if (active)
+        for (size_t i = 0; i < queries.size(); ++i)
+            if (!(*active)[i]) query_radius[i] = 0;
     build_csr_variable(
         hash, grid_positions, queries, query_radius,
-        [&](int32_t, int32_t j, real r2) { return r2 < radius[j] * radius[j]; }, out);
+        [&](int32_t i, int32_t j, real r2) { return (!active || (*active)[i]) && r2 < radius[j] * radius[j]; }, out);
 }
 
 void build_neighbor_lists_leveled(const SpatialHash& level_hash, const std::vector<Vec3>& positions,

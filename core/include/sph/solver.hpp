@@ -299,6 +299,7 @@ private:
     // Multirate (params.multirate): active_ is empty on full substeps; on odd
     // substeps it marks the particles that are re-evaluated (see simulation_step).
     std::vector<char> active_, next_active_;  // next_active_: 1 = steps every substep, 0 = coarse
+    std::vector<char> wall_needed_;           // multirate mid substep: walls touched by active fluid
     int mr_mode_ = 0;              // 0 = plain, 1 = multirate sync substep, 2 = mid substep
     bool mr_pending_mid_ = false;
     void mark_multirate_active();

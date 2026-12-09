@@ -54,7 +54,8 @@ void build_cross_neighbor_lists_query_radius(const SpatialHash& hash, const std:
 //  grid_radius: f is a neighbour of query b iff |q_b - x_f| < radius[f]; radius_max bounds radius.
 void build_cross_neighbor_lists_grid_radius(const SpatialHash& hash, const std::vector<Vec3>& grid_positions,
                                             const std::vector<real>& radius, real radius_max,
-                                            const std::vector<Vec3>& queries, NeighborList& out);
+                                            const std::vector<Vec3>& queries, NeighborList& out,
+                                            const std::vector<char>* active = nullptr);
 
 // Same results as the *_variable versions, but through a level-keyed hash
 // (SpatialHash::build_levels): candidates stay proportional to real

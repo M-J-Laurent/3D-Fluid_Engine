@@ -894,9 +894,20 @@ void Solver::compute_wall_pressures() {
     // Adami et al. (2012): Shepard-extrapolate the fluid pressure onto each wall
     // particle, plus the hydrostatic part the fluid would have at the wall:
     //   p_w = ( sum_f p_f W_wf + g . sum_f rho_f (x_w - x_f) W_wf ) / sum_f W_wf
+    // Multirate mid substep: only walls some active particle touches need a
+    // fresh pressure (the others keep theirs, like inactive fluid).
+    const std::vector<char>* wmask = nullptr;
+    if (!active_.empty() && boundary_neighbors.neighbor_offsets.size() == positions.size() + 1) {
+        wall_needed_.assign(nb, 0);
+        const auto& bo = boundary_neighbors.neighbor_offsets;
+        const auto& bi = boundary_neighbors.neighbor_indices;
+        for (size_t i = 0; i + 1 < bo.size(); ++i)
+            for (int k = bo[i]; k < bo[i + 1]; ++k) wall_needed_[bi[k]] = 1;
+        wmask = &wall_needed_;
+    }
     if (params_.max_refine_level > 0)  // pair iff r < h_f (see KW)
         build_cross_neighbor_lists_grid_radius(fluid_hash_, positions, smoothing_lengths, spec_.smoothing_radius,
-                                               boundary_positions, wall_fluid_neighbors);
+                                               boundary_positions, wall_fluid_neighbors, wmask);
     else
         build_cross_neighbor_lists(fluid_hash_, positions, boundary_positions, spec_.smoothing_radius,
                                    wall_fluid_neighbors);
@@ -905,8 +916,9 @@ void Solver::compute_wall_pressures() {
     const Vec3 g{0, -params_.gravConstant, 0};
     const bool clamp = params_.density_mode == DensityMode::SUMMATION;
     const int nbi = static_cast<int>(nb);
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(dynamic, 64)
     for (int b = 0; b < nbi; ++b) {
+        if (wmask && !(*wmask)[b]) continue;
         real sw = 0, sp = 0;
         Vec3 srx{};
         const Vec3 xb = boundary_positions[b];

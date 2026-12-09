@@ -312,7 +312,7 @@ void Solver::place_body_particles(Body& b) {
         const Vec3 r = b.R * b.local[k];
         boundary_positions[idx] = b.x + r;
         boundary_velocities_[idx] = b.v + cross(b.w, r);
-        boundary_accels_[idx] = b.a + cross(b.w, cross(b.w, r));
+        boundary_accels_[idx] = b.a + cross(b.alpha, r) + cross(b.w, cross(b.w, r));
     }
 }
 
@@ -334,8 +334,22 @@ void Solver::update_bodies(real dt) {
             b.x += (b.v + v1) * (0.5 * dt);
             b.v = v1;
             b.a = prescribed_acceleration(b.spec, time + dt);
+            // Spin about the reference point (centroid) with the mean rate over the step.
+            const Vec3 w1 = prescribed_angular_velocity(b.spec, time + dt);
+            const Vec3 wm = (b.w + w1) * 0.5;
+            const real ang = wm.length() * dt;
+            if (ang > 0) {
+                const Vec3 k = wm.normalized();
+                Mat3 Kx;
+                Kx.m[0][1] = -k.z; Kx.m[0][2] = k.y;
+                Kx.m[1][0] = k.z;  Kx.m[1][2] = -k.x;
+                Kx.m[2][0] = -k.y; Kx.m[2][1] = k.x;
+                b.R = (Mat3::identity() + Kx * std::sin(ang) + (Kx * Kx) * (1 - std::cos(ang))) * b.R;
+            }
+            b.w = w1;
+            b.alpha = prescribed_angular_acceleration(b.spec, time + dt);
             b.x_com = b.x + b.R * b.com_local;
-            b.v_com = b.v;
+            b.v_com = b.v + cross(b.w, b.R * b.com_local);
         } else {  // FREE: Newton-Euler on the centre of mass
             const Vec3 r = b.R * b.com_local;  // reference point -> CoM
             const Vec3 torque_com = b.torque - cross(r, F) + b.external_torque;
@@ -345,7 +359,8 @@ void Solver::update_bodies(real dt) {
             // Euler's equations in the world frame: I_w = R I_b R^T.
             const Mat3 Iw = b.R * b.inertia_body * b.R.transposed();
             Mat3 Iinv;
-            if (Iw.inverse(&Iinv, 1e-300)) b.w += Iinv * (torque_com - cross(b.w, Iw * b.w)) * dt;
+            b.alpha = Iw.inverse(&Iinv, 1e-300) ? Iinv * (torque_com - cross(b.w, Iw * b.w)) : Vec3{};
+            b.w += b.alpha * dt;
             // R <- exp([w dt]) R (Rodrigues), then re-orthonormalize.
             const real ang = b.w.length() * dt;
             if (ang > 0) {

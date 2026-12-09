@@ -15,6 +15,7 @@
 // options:
 //   motion=FIXED (default) | PRESCRIBED | FREE
 //   velocity=vx,vy,vz   PRESCRIBED: towing velocity, reached smoothly over ramp=T s
+//   angular_velocity=wx,wy,wz   PRESCRIBED: spin about the body's centroid [rad/s], same ramp
 //   ramp=T              (default 0.5 s)
 //   density=RHO         FREE: body density in kg/m^3 (default 1000, neutral)
 //   ref_cd=CD           reference drag coefficient (sph_study reports the error against it)
@@ -45,6 +46,7 @@ struct BodySpec {
     std::shared_ptr<const TriangleMesh> mesh;  // MESH, loaded at parse time
     BodyMotion motion = BodyMotion::FIXED;
     Vec3 velocity{};    // PRESCRIBED
+    Vec3 angular_velocity{};  // PRESCRIBED [rad/s, world], same ramp (spin tests: rotational coefficients)
     real ramp_time = 0.5;
     real density = 1000;  // FREE
     real ref_cd = 0;      // PRESCRIBED: reference drag coefficient for sph_study (0 = none)
@@ -67,6 +69,8 @@ Vec3 body_half_extent(const BodySpec& b);   // axis-aligned bounding half extent
 // no impulsive start).
 Vec3 prescribed_velocity(const BodySpec& b, real t);
 Vec3 prescribed_acceleration(const BodySpec& b, real t);
+Vec3 prescribed_angular_velocity(const BodySpec& b, real t);
+Vec3 prescribed_angular_acceleration(const BodySpec& b, real t);
 
 // Runtime state of one body.
 struct Body {
@@ -76,6 +80,7 @@ struct Body {
     Vec3 v{};             // centre velocity
     Vec3 w{};             // angular velocity (world)
     Vec3 a{};             // centre acceleration (last step; ADAMI wall term)
+    Vec3 alpha{};         // angular acceleration (world)
     real mass = 0;
     Mat3 inertia_body;    // body frame, about the centre of mass
     // Centre of mass, body frame, relative to x (0 unless set: a vehicle's trim

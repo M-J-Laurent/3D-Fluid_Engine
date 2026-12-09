@@ -11,8 +11,10 @@ For each axis in --axes (x = surge, z = sway, y = heave) and each speed in --spe
 the hull is towed (PRESCRIBED, smooth ramp) through configs/vehicle_tow_tank.cfg:
   - steady phase:  F = -(d_l U + d_q U |U|)            -> linear / quadratic damping
   - ramp phase:    F = -(m_a a + d_l v + d_q v |v|)    -> added mass m_a
-Rotational DOFs (roll, yaw, pitch) are NOT towed (bodies have no prescribed
-rotation yet); they are estimated from slender-body theory and marked as such.
+Rotational DOFs: with --spins (roll, yaw, pitch) the hull is spun in place
+(PRESCRIBED angular_velocity) at each rate in --rates [rad/s]; the torque gives
+the rotational damping and added inertia the same way. DOFs not run are
+estimated from slender-body theory and marked as such.
 
 Output: vehicle config lines to paste into a vehicle file (see vehicle.hpp).
 Limits: at real water viscosity the boundary layer is far below SPH resolution,
@@ -31,6 +33,7 @@ OUT = os.path.join(ROOT, "runs", "vehicle")
 TANK = "configs/vehicle_tow_tank.cfg"
 AXIS = {"x": (1, 0, 0), "y": (0, 1, 0), "z": (0, 0, 1)}
 DOF = {"x": 0, "y": 1, "z": 2}  # body frame: x surge, y heave, z sway
+SPIN = {"roll": (0, 3), "yaw": (1, 4), "pitch": (2, 5)}  # world axis index, DOF index
 
 
 def exe(name):
@@ -57,6 +60,54 @@ def run_cmd(a, axis, U):
     if a.dial:
         cmd += ["--set", f"order_of_inacuracy={a.dial}"]
     return cmd, out
+
+
+def spin_cmd(a, name, rate):
+    ax, _ = SPIN[name]
+    w = [0.0, 0.0, 0.0]
+    w[ax] = rate
+    body = (f"hull cylinder 0 0 0 {a.radius} {a.half_length} axis=x motion=PRESCRIBED velocity=0,0,0 "
+            f"angular_velocity={w[0]},{w[1]},{w[2]} ramp={a.ramp}")
+    # Up to a quarter turn after the ramp (the hull must stay inside the tank).
+    frames = int(60 * min(a.duration, a.ramp + 1.2 / max(rate, 1e-6)))
+    out = os.path.join(OUT, f"{name}_{rate:g}")
+    cmd = [exe("sph_run"), "--config", TANK, "--set", "body=" + body, "--set", f"body_stats_start={a.ramp + 0.3}",
+           "--frames", str(frames), "--every", "0", "--out", out, "--priority", "low"]
+    if a.dial:
+        cmd += ["--set", f"order_of_inacuracy={a.dial}"]
+    return cmd, out
+
+
+def fit_spin(a, name):
+    ax, _ = SPIN[name]
+    c = "xyz"[ax]
+    steady, ramp = [], []
+    for rate in a.rates:
+        path = os.path.join(OUT, f"{name}_{rate:g}", "bodies.csv")
+        if not os.path.exists(path):
+            continue
+        rows = read_bodies(path)
+        for r0, r1 in zip(rows, rows[1:]):
+            w = r1["w" + c]
+            alpha = (r1["w" + c] - r0["w" + c]) / max(r1["time"] - r0["time"], 1e-12)
+            T = r1["t" + c]
+            if r1["time"] > a.ramp + 0.3:
+                steady.append((w, T))
+            elif 0.15 * a.ramp < r1["time"] < 0.85 * a.ramp:
+                ramp.append((w, alpha, T))
+    if len(steady) < 2:
+        return None
+    sol = lsq([[w, w * abs(w)] for w, _ in steady], [-T for _, T in steady])
+    if not sol:
+        return None
+    dl, dq = max(sol[0], 0.0), max(sol[1], 0.0)
+    ia = None
+    if len(ramp) >= 3:
+        num = sum(al * (-T - dl * w - dq * w * abs(w)) for w, al, T in ramp)
+        den = sum(al * al for _, al, _ in ramp)
+        if den > 0:
+            ia = max(num / den, 0.0)
+    return dl, dq, ia, len(steady), len(ramp)
 
 
 def read_bodies(path):
@@ -125,6 +176,8 @@ def main():
     ap.add_argument("--half-length", type=float, default=0.6)
     ap.add_argument("--speeds", type=lambda s: [float(x) for x in s.split(",")], default=[0.1, 0.2, 0.4])
     ap.add_argument("--axes", default="x,z")
+    ap.add_argument("--spins", default="yaw,pitch", help="rotational tests: roll,yaw,pitch (empty = none)")
+    ap.add_argument("--rates", type=lambda s: [float(x) for x in s.split(",")], default=[0.3, 0.6, 1.2])
     ap.add_argument("--ramp", type=float, default=1.0)
     ap.add_argument("--duration", type=float, default=8.0)
     ap.add_argument("--dial", type=float, default=None, help="override order_of_inacuracy")
@@ -132,14 +185,16 @@ def main():
     ap.add_argument("--timeout", type=int, default=40, help="minutes per local run")
     ap.add_argument("--slurm", metavar="DIR")
     a = ap.parse_args()
-    axes = a.axes.split(",")
+    axes = [x for x in a.axes.split(",") if x]
+    spins = [x for x in a.spins.split(",") if x]
+    jobs = [(f"{ax}", U, run_cmd(a, ax, U)) for ax in axes for U in a.speeds] + \
+           [(f"{sp}", w, spin_cmd(a, sp, w)) for sp in spins for w in a.rates]
 
     if a.slurm:
         os.makedirs(a.slurm, exist_ok=True)
         with open(os.path.join(a.slurm, "submit_vehicle.sh"), "w", newline="\n") as sub:
-            for axis in axes:
-                for U in a.speeds:
-                    cmd, out = run_cmd(a, axis, U)
+            for axis, U, (cmd, out) in jobs:
+                if True:
                     cmd[cmd.index("low")] = "normal"
                     s = os.path.join(a.slurm, f"vehicle_{axis}_{U:g}.sbatch")
                     with open(s, "w", newline="\n") as f:
@@ -153,10 +208,9 @@ def main():
 
     if a.run:
         os.makedirs(OUT, exist_ok=True)
-        for axis in axes:
-            for U in a.speeds:
-                cmd, out = run_cmd(a, axis, U)
-                print(f"[tow {axis} {U} m/s] " + " ".join(shlex.quote(c) for c in cmd), flush=True)
+        for axis, U, (cmd, out) in jobs:
+            if True:
+                print(f"[{axis} {U}] " + " ".join(shlex.quote(c) for c in cmd), flush=True)
                 try:
                     with open(out + ".log", "w") as log:
                         subprocess.run(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=a.timeout * 60)
@@ -184,25 +238,45 @@ def main():
         measured.add(k)
         print(f"# {axis}: d_l {dl:.4g}, d_q {dq:.4g}, added mass {ma if ma is not None else float('nan'):.4g} kg"
               f"  ({ns} steady / {nr} ramp samples)")
-    # Slender-body estimates for what was not towed.
+    for sp in spins:
+        res = fit_spin(a, sp)
+        if not res:
+            print(f"# {sp}: no spin data in {OUT}")
+            continue
+        dl, dq, ia, ns, nr = res
+        k = SPIN[sp][1]
+        lin[k], quad[k] = dl, dq
+        if ia is not None:
+            added[k] = ia
+        measured.add(k)
+        print(f"# {sp}: d_l {dl:.4g}, d_q {dq:.4g}, added inertia {ia if ia is not None else float('nan'):.4g} kg m^2"
+              f"  ({ns} steady / {nr} ramp samples)")
+    # Slender-body estimates for what was not towed or spun.
     est = {1: rho * vol, 2: rho * vol, 0: 0.1 * rho * vol}  # heave/sway ~ displaced mass, surge ~10%
     for k, v in est.items():
         if k not in measured:
             added[k] = v
     # Rotational: pitch/yaw added inertia ~ rho pi r^2 L^3 / 12 (slender body), roll ~ 0;
     # damping from the sway coefficients integrated over the length (strip theory).
-    added[4] = added[5] = rho * math.pi * r * r * L ** 3 / 12
-    for kr, kt in ((4, 2), (5, 1)):  # yaw (about y) <- sway (z); pitch (about z) <- heave (y)
-        lin[kr] = lin[kt] * L * L / 12 if lin[kt] else 0.0
-        quad[kr] = quad[kt] * L ** 3 / 32 if quad[kt] else 0.0
     if not lin[1] and lin[2]:
         lin[1], quad[1] = lin[2], quad[2]  # axisymmetric hull: heave = sway
     if not lin[2] and lin[1]:
         lin[2], quad[2] = lin[1], quad[1]
-    lin[3] = 0.1 * lin[4]
-    quad[3] = 0.1 * quad[4]
-    print(f"# vehicle coefficients (hull r {r} m, L {L} m). Measured DOFs: "
-          + ",".join("xyz"[k] for k in sorted(measured)) + "; others are slender-body ESTIMATES")
+    for kr, kt in ((4, 2), (5, 1)):  # yaw (about y) <- sway (z); pitch (about z) <- heave (y)
+        if kr not in measured:
+            added[kr] = rho * math.pi * r * r * L ** 3 / 12
+            lin[kr] = lin[kt] * L * L / 12 if lin[kt] else 0.0
+            quad[kr] = quad[kt] * L ** 3 / 32 if quad[kt] else 0.0
+    if not lin[4] and lin[5]:
+        lin[4], quad[4], added[4] = lin[5], quad[5], added[5]  # axisymmetric: yaw = pitch
+    if not lin[5] and lin[4]:
+        lin[5], quad[5], added[5] = lin[4], quad[4], added[4]
+    if 3 not in measured:
+        lin[3] = 0.1 * lin[4]
+        quad[3] = 0.1 * quad[4]
+    names = ["surge", "heave", "sway", "roll", "yaw", "pitch"]
+    print(f"# vehicle coefficients (hull r {r} m, L {L} m). Measured: "
+          + ", ".join(names[k] for k in sorted(measured)) + "; the rest are slender-body ESTIMATES")
     print(f"volume = {vol:.6g}")
     print("added_mass = " + " ".join(f"{v:.5g}" for v in added))
     print("linear_damping = " + " ".join(f"{v:.5g}" for v in lin))

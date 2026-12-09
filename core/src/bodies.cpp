@@ -90,6 +90,8 @@ bool parse_body_spec(const std::string& text, BodySpec& out, std::string* err) {
             else if (val == "PRESCRIBED") b.motion = BodyMotion::PRESCRIBED;
             else if (val == "FREE") b.motion = BodyMotion::FREE;
             else return fail("motion must be FIXED, PRESCRIBED or FREE");
+        } else if (key == "angular_velocity") {
+            if (!to_vec(val, b.angular_velocity)) return fail("angular_velocity expects wx,wy,wz");
         } else if (key == "velocity") {
             if (!to_vec(val, b.velocity)) return fail("velocity expects vx,vy,vz");
         } else if (key == "ramp") {
@@ -134,9 +136,13 @@ std::string format_body_spec(const BodySpec& b) {
         case BodyShape::MESH: s += " file=" + b.mesh_file + " scale=" + fmt(b.mesh_scale); break;
     }
     s += std::string(" motion=") + to_string(b.motion);
-    if (b.motion == BodyMotion::PRESCRIBED)
+    if (b.motion == BodyMotion::PRESCRIBED) {
         s += " velocity=" + fmt(b.velocity.x) + "," + fmt(b.velocity.y) + "," + fmt(b.velocity.z) +
              " ramp=" + fmt(b.ramp_time);
+        if (b.angular_velocity.length() > 0)
+            s += " angular_velocity=" + fmt(b.angular_velocity.x) + "," + fmt(b.angular_velocity.y) + "," +
+                 fmt(b.angular_velocity.z);
+    }
     if (b.motion == BodyMotion::FREE) s += " density=" + fmt(b.density);
     if (b.ref_cd > 0) s += " ref_cd=" + fmt(b.ref_cd);
     return s;
@@ -231,17 +237,31 @@ Vec3 body_half_extent(const BodySpec& b) {
     return {};
 }
 
-Vec3 prescribed_velocity(const BodySpec& b, real t) {
-    if (b.motion != BodyMotion::PRESCRIBED) return {};
-    if (!(b.ramp_time > 0) || t >= b.ramp_time) return b.velocity;
+namespace {
+// C1 ramp 0 -> 1 over ramp_time (smoothstep), and its time derivative.
+real ramp_factor(const BodySpec& b, real t) {
+    if (!(b.ramp_time > 0) || t >= b.ramp_time) return 1;
     const real u = std::max(real(0), t / b.ramp_time);
-    return b.velocity * (u * u * (3 - 2 * u));
+    return u * u * (3 - 2 * u);
 }
-
-Vec3 prescribed_acceleration(const BodySpec& b, real t) {
-    if (b.motion != BodyMotion::PRESCRIBED || !(b.ramp_time > 0) || t >= b.ramp_time || t < 0) return {};
+real ramp_rate(const BodySpec& b, real t) {
+    if (!(b.ramp_time > 0) || t >= b.ramp_time || t < 0) return 0;
     const real u = t / b.ramp_time;
-    return b.velocity * (6 * u * (1 - u) / b.ramp_time);
+    return 6 * u * (1 - u) / b.ramp_time;
+}
+}  // namespace
+
+Vec3 prescribed_velocity(const BodySpec& b, real t) {
+    return b.motion == BodyMotion::PRESCRIBED ? b.velocity * ramp_factor(b, t) : Vec3{};
+}
+Vec3 prescribed_acceleration(const BodySpec& b, real t) {
+    return b.motion == BodyMotion::PRESCRIBED ? b.velocity * ramp_rate(b, t) : Vec3{};
+}
+Vec3 prescribed_angular_velocity(const BodySpec& b, real t) {
+    return b.motion == BodyMotion::PRESCRIBED ? b.angular_velocity * ramp_factor(b, t) : Vec3{};
+}
+Vec3 prescribed_angular_acceleration(const BodySpec& b, real t) {
+    return b.motion == BodyMotion::PRESCRIBED ? b.angular_velocity * ramp_rate(b, t) : Vec3{};
 }
 
 }  // namespace sph

@@ -1610,7 +1610,7 @@ void Solver::split_particle(int i) {
     const real q = 0.25 * spacing_of_level(lv);  // children sit at +-s/4
     const Vec3 x = positions[i];
     const real child_mass = masses[i] / 8;
-    const real child_h = 0.9 * smoothing_lengths[i];
+    const real child_h = params_.split_h_factor * smoothing_lengths[i];
     // Copy the parent's state FIRST: add_particle() grows the arrays, which can
     // reallocate them and leave any reference into them dangling (passing
     // velocities[i] by reference gave children garbage velocities).

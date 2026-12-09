@@ -50,6 +50,7 @@ public:
         COLOR_SPEED = 1,
         COLOR_PRESSURE = 2,
         COLOR_DENSITY = 3,
+        COLOR_SURFACE = 4,  // free-surface detection (kernel coverage): surface white, bulk blue
     };
 
     FluidSim();

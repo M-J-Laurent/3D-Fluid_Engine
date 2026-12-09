@@ -239,6 +239,10 @@ public:
     void compute_xsph();               // drift correction = XSPH + shifting_velocity_
     void compute_particle_shifting();  // shifting_velocity_ at the current positions
     const std::vector<Vec3>& shifting_velocity() const { return shifting_velocity_; }
+    // Free-surface weight per fluid particle from the last evaluation: 1 on the
+    // surface, 0 inside (kernel coverage smoothstep). Empty when neither
+    // shifting nor the consistent interface pressure computed it.
+    const std::vector<real>& surface_weight() const { return surface_weight_; }
     const std::vector<Body>& bodies() const { return bodies_; }
     // Per boundary particle: body index (-1 = container wall) and resolution level.
     const std::vector<int16_t>& boundary_body() const { return boundary_body_; }

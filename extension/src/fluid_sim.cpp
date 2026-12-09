@@ -270,6 +270,11 @@ Color FluidSim::color_for(int i) const {
         case COLOR_DENSITY:
             // +-5% around rest density.
             return ramp(0.5 + (solver_->densities[i] / params_.target_density - 1.0) * 10.0);
+        case COLOR_SURFACE: {
+            const auto& sw = solver_->surface_weight();
+            const double s = static_cast<size_t>(i) < sw.size() ? sw[i] : 0.0;
+            return kWater.lerp(Color(0.95f, 0.97f, 1.0f), static_cast<float>(s));
+        }
         case COLOR_NONE:
         default:
             return kWater;
@@ -407,7 +412,7 @@ String FluidSim::get_accuracy_report() const {
     return solver_ ? prepare_report_ + String(solver_->accuracy_budget().report().c_str()) : String();
 }
 
-void FluidSim::cycle_color_mode() { color_mode_ = static_cast<ColorMode>((color_mode_ + 1) % 4); }
+void FluidSim::cycle_color_mode() { color_mode_ = static_cast<ColorMode>((color_mode_ + 1) % 5); }
 
 // ---------------------------------------------------------------------------
 // Probes
@@ -660,7 +665,7 @@ void FluidSim::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_debug"), &FluidSim::get_debug);
 
     ADD_PROPERTY(PropertyInfo(Variant::STRING, "config_file"), "set_config_file", "get_config_file");
-    ADD_PROPERTY(PropertyInfo(Variant::INT, "color_mode", PROPERTY_HINT_ENUM, "None,Speed,Pressure,Density"),
+    ADD_PROPERTY(PropertyInfo(Variant::INT, "color_mode", PROPERTY_HINT_ENUM, "None,Speed,Pressure,Density,Surface"),
                  "set_color_mode", "get_color_mode");
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "particle_visual_scale", PROPERTY_HINT_RANGE, "0.1,2.0,0.05"),
                  "set_particle_visual_scale", "get_particle_visual_scale");
@@ -718,6 +723,7 @@ void FluidSim::_bind_methods() {
     BIND_ENUM_CONSTANT(COLOR_SPEED);
     BIND_ENUM_CONSTANT(COLOR_PRESSURE);
     BIND_ENUM_CONSTANT(COLOR_DENSITY);
+    BIND_ENUM_CONSTANT(COLOR_SURFACE);
 }
 
 }  // namespace godot

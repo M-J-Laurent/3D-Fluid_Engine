@@ -233,6 +233,8 @@ struct SimParams {
     // CONTINUITY): coarse particles away from finer ones and from bodies are
     // re-evaluated only every other substep. EXPERIMENTAL, off by default.
     bool multirate = false;
+    // Children start with this fraction of the parent's h, then relax to the level's h.
+    real split_h_factor = 0.9;
     AdaptiveSearch adaptive_search = AdaptiveSearch::BASE_GRID;
     InterfacePressure interface_pressure = InterfacePressure::CONSISTENT;
 

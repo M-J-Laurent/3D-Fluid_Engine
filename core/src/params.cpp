@@ -201,6 +201,7 @@ const std::map<std::string, Setter>& setters() {
         {"max_particles", int_field(&SimParams::max_particles)},
         {"refine_blend_width", real_field(&SimParams::refine_blend_width)},
         {"multirate", bool_field(&SimParams::multirate)},
+        {"split_h_factor", real_field(&SimParams::split_h_factor)},
         {"body_stats_start", real_field(&SimParams::body_stats_start)},
         {"refine_activity", real_field(&SimParams::refine_activity)},
         {"coarsen_activity", real_field(&SimParams::coarsen_activity)},

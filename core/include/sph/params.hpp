@@ -229,6 +229,10 @@ struct SimParams {
     // Measured 2026-12-09 (adaptive_tank, 6 s): width 1 -> refined block -1.1%,
     // 121 neighbours; width 0 -> -6.5%, 56 neighbours, 32% faster.
     real refine_blend_width = 1;
+    // Multirate time stepping for adaptive resolution (SYMPLECTIC_EULER +
+    // CONTINUITY): coarse particles away from finer ones and from bodies are
+    // re-evaluated only every other substep. EXPERIMENTAL, off by default.
+    bool multirate = false;
     AdaptiveSearch adaptive_search = AdaptiveSearch::BASE_GRID;
     InterfacePressure interface_pressure = InterfacePressure::CONSISTENT;
 

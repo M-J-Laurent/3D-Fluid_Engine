@@ -583,9 +583,30 @@ void Solver::generate_water() {
 // The step (Fluid3D._simulation_step): interactions, then one integrator step.
 
 void Solver::simulation_step(real dt) {
+    // Multirate (adaptive resolution): coarse particles far from finer ones and
+    // from bodies only need the coarse step, twice the fine one. On every other
+    // substep ("odd") they are inactive: they keep the accelerations, density
+    // rates and drift corrections of the last full evaluation (the integrator
+    // still advances everyone). Active: fine particles, the interface band
+    // (pairs with a finer particle have a smaller stable step) and particles
+    // next to a body. Refinement and sorting run only on full substeps.
+    // Only valid while the substep is at most half the coarse particles' stable
+    // step, i.e. the finest h <= h0 / 2. While children's h still relaxes from
+    // 0.9 h_parent, skipping made inactive particles step ~1.8x their CFL limit
+    // (measured: exponential blow-up within 10 frames).
+    const bool multirate = params_.multirate && adaptive_ && params_.integrator == Integrator::SYMPLECTIC_EULER &&
+                           params_.density_mode == DensityMode::CONTINUITY &&
+                           min_smoothing_length() <= 0.5 * spec_.smoothing_radius * (1 + 1e-6);
+    const bool odd = multirate && (multirate_phase_ & 1) && next_active_.size() == static_cast<size_t>(num_of_particles());
     process_interaction_queue();
-    if (adaptive_) apply_refinement(dt);  // split/merge between steps, never mid-integrator
-    sort_particles();  // packed list: reorder by cell once per substep (never mid-integrator)
+    if (!odd) {
+        active_.clear();
+        if (adaptive_) apply_refinement(dt);  // split/merge between steps, never mid-integrator
+        sort_particles();  // packed list: reorder by cell once per substep (never mid-integrator)
+    } else {
+        active_ = next_active_;
+        last_inactive_ = static_cast<int>(std::count(active_.begin(), active_.end(), 0));
+    }
     switch (params_.integrator) {
         case Integrator::SYMPLECTIC_EULER: step_symplectic_euler(dt); break;
         case Integrator::VERLET: step_verlet(dt); break;
@@ -593,8 +614,39 @@ void Solver::simulation_step(real dt) {
     }
     finish_step();
     if (!bodies_.empty()) update_bodies(dt);
+    if (multirate) {
+        if (!odd) mark_multirate_active();
+        else active_.clear();
+        ++multirate_phase_;
+    } else {
+        active_.clear();
+        next_active_.clear();
+    }
     time += dt;
     ++step_count;
+}
+
+void Solver::mark_multirate_active() {
+    // After a full step (neighbour lists from its evaluation, same indices):
+    // active = finer than base, or has a finer neighbour, or h still relaxing,
+    // or touches a body.
+    const int n = num_of_particles();
+    next_active_.assign(n, 1);
+    const auto& idx = neighbors.neighbor_indices;
+    const auto& off = neighbors.neighbor_offsets;
+    if (off.size() != static_cast<size_t>(n) + 1) return;
+    const auto& bidx = boundary_neighbors.neighbor_indices;
+    const auto& boff = boundary_neighbors.neighbor_offsets;
+    const bool walls = boff.size() == static_cast<size_t>(n) + 1;
+    const real h0 = spec_.smoothing_radius;
+#pragma omp parallel for schedule(static)
+    for (int i = 0; i < n; ++i) {
+        bool a = levels[i] > 0 || smoothing_lengths[i] < 0.999 * h0;
+        for (int k = off[i]; !a && k < off[i + 1]; ++k) a = levels[idx[k]] > 0;
+        if (walls)
+            for (int k = boff[i]; !a && k < boff[i + 1]; ++k) a = boundary_body_[bidx[k]] >= 0;
+        next_active_[i] = a ? 1 : 0;
+    }
 }
 
 void Solver::evaluate() {
@@ -867,8 +919,18 @@ void Solver::compute_wall_pressures() {
 }
 
 void Solver::clear_derivatives() {
-    std::fill(accelerations.begin(), accelerations.end(), Vec3{});
-    std::fill(density_rates.begin(), density_rates.end(), real(0));
+    if (active_.empty()) {
+        std::fill(accelerations.begin(), accelerations.end(), Vec3{});
+        std::fill(density_rates.begin(), density_rates.end(), real(0));
+    } else {  // multirate odd substep: inactive particles keep their derivatives
+        const int n = num_of_particles();
+#pragma omp parallel for schedule(static)
+        for (int i = 0; i < n; ++i)
+            if (active_[i]) {
+                accelerations[i] = Vec3{};
+                density_rates[i] = 0;
+            }
+    }
     if (!bodies_.empty()) {
 #ifdef _OPENMP
         body_threads_ = omp_get_max_threads();
@@ -900,6 +962,7 @@ void Solver::add_pressure_acceleration() {
     // so water had to sit at ~2x hydrostatic pressure to hold itself up.
 #pragma omp parallel for schedule(static)
     for (int i = 0; i < n; ++i) {
+        if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         const real di = densities[i];
         if (!(di > 0)) continue;
         const Vec3 pi = positions[i];
@@ -972,7 +1035,12 @@ void Solver::add_pressure_acceleration() {
                     spread += w * std::abs(boundary_h_[b] - smoothing_lengths[i]);
                     weight += w;
                 }
-            const real beta = weight > 0 ? smoothstep(0.01, 0.05, spread / (smoothing_lengths[i] * weight)) : 0;
+            // Not at a free surface: there the kernel is truncated, L fades out and
+            // the difference form's -p_i sum V grad W pushes outward (measured: a
+            // refined region 0.2 m under the surface diverged in 0.2 s). The
+            // symmetric form is robust there.
+            const real surf = near_surface_.size() == static_cast<size_t>(n) ? near_surface_[i] : 0;
+            const real beta = weight > 0 ? smoothstep(0.01, 0.05, spread / (smoothing_lengths[i] * weight)) * (1 - surf) : 0;
             if (beta > 0) {
                 // a_i = -(1/rho_i) sum_j V_j (p_j - p_i) L_i grad_i W_ij  (+ walls with
                 // their ADAMI pressure): exact for constant and linear p.
@@ -1052,6 +1120,7 @@ void Solver::add_viscous_acceleration() {
 
 #pragma omp parallel for schedule(static)
     for (int i = 0; i < n; ++i) {
+        if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         int tid = 0;
 #ifdef _OPENMP
         tid = omp_get_thread_num();
@@ -1121,6 +1190,7 @@ void Solver::add_surface_tension_acceleration() {
 
 #pragma omp parallel for schedule(static)
     for (int i = 0; i < n; ++i) {
+        if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         Vec3 g{};
         for (int k = off[i]; k < off[i + 1]; ++k) {
             const int j = idx[k];
@@ -1137,6 +1207,7 @@ void Solver::add_surface_tension_acceleration() {
     }
 #pragma omp parallel for schedule(static)
     for (int i = 0; i < n; ++i) {
+        if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         const Vec3 ni = surface_normals_[i];
         const real li = ni.length();
         if (li < 0.1 / smoothing_lengths[i]) continue;
@@ -1163,7 +1234,8 @@ void Solver::add_body_acceleration() {
     const int n = num_of_particles();
     const real g = params_.gravConstant;
 #pragma omp parallel for schedule(static)
-    for (int i = 0; i < n; ++i) accelerations[i].y -= g;
+    for (int i = 0; i < n; ++i)
+        if (act(i)) accelerations[i].y -= g;
 }
 
 void Solver::compute_kernel_correction() {
@@ -1176,7 +1248,7 @@ void Solver::compute_kernel_correction() {
     // coverage drops (smoothstep 0.75 -> 0.95: smooth, to keep the integrators'
     // order).
     const int n = num_of_particles();
-    kernel_correction_.assign(n, Mat3::identity());
+    if (active_.empty() || kernel_correction_.size() != static_cast<size_t>(n)) kernel_correction_.assign(n, Mat3::identity());
     if (!params_.kernel_correction) return;
     const auto& idx = neighbors.neighbor_indices;
     const auto& off = neighbors.neighbor_offsets;
@@ -1188,6 +1260,7 @@ void Solver::compute_kernel_correction() {
 
 #pragma omp parallel for schedule(static)
     for (int i = 0; i < n; ++i) {
+        if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         const Vec3 xi = positions[i];
         Mat3 M;
         real coverage = masses[i] / std::max(densities[i], density_floor) * K(i, i).poly6(0);
@@ -1242,6 +1315,7 @@ void Solver::compute_density_rates() {
 
 #pragma omp parallel for schedule(static)
     for (int i = 0; i < n; ++i) {
+        if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         const Vec3 xi = positions[i];
         // With shifting, particles move with v + du, and fixed-mass particles'
         // density must follow THAT motion's divergence, or continuity density
@@ -1288,6 +1362,7 @@ void Solver::compute_xsph() {
 
 #pragma omp parallel for schedule(static)
     for (int i = 0; i < n; ++i) {
+        if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         const Vec3 pi = positions[i];
         const Vec3 vi = velocities[i];
         Vec3 c{};
@@ -1319,11 +1394,19 @@ void Solver::compute_particle_shifting() {
     // keep the integrators' order. U = the accuracy budget's speed scale, so
     // shifting also acts in still water (the delta+-SPH choice, Ma c).
     const int n = num_of_particles();
-    shifting_velocity_.assign(n, Vec3{});
+    if (active_.empty() || shifting_velocity_.size() != static_cast<size_t>(n)) shifting_velocity_.assign(n, Vec3{});
     const real A = params_.particle_shifting;
     const real U = accuracy_.speed_scale;
     const bool local_speed = params_.shifting_speed == ShiftingSpeed::LOCAL;
-    if (!(A > 0) || (!local_speed && !(U > 0))) return;
+    // The free-surface proximity is also needed by the consistent interface
+    // pressure, so it is computed even when shifting itself is off.
+    const bool need_proximity = adaptive_ && params_.interface_pressure == InterfacePressure::CONSISTENT;
+    const bool shifting_on = A > 0 && (local_speed || U > 0);
+    if (!shifting_on && !need_proximity) {
+        near_surface_.clear();
+        return;
+    }
+    if (near_surface_.size() != static_cast<size_t>(n)) near_surface_.assign(n, 0);
     shifting_normal_.resize(n);
     surface_weight_.resize(n);
     const auto& idx = neighbors.neighbor_indices;
@@ -1344,6 +1427,7 @@ void Solver::compute_particle_shifting() {
 
 #pragma omp parallel for schedule(static)
     for (int i = 0; i < n; ++i) {
+        if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         const Vec3 xi = positions[i];
         Vec3 grad_c{}, shift{};
         real coverage = masses[i] / std::max(densities[i], density_floor) * K(i, i).poly6(0);
@@ -1371,7 +1455,7 @@ void Solver::compute_particle_shifting() {
                 coverage += vb * kb.poly6(r);
             }
         const real Ui = local_speed ? velocities[i].length() : U;
-        Vec3 du = shift * (-A * Ui * smoothing_lengths[i]);
+        Vec3 du = shifting_on ? shift * (-A * Ui * smoothing_lengths[i]) : Vec3{};
         // Smooth cap at half the speed scale: the Spiky gradient stays large as
         // r -> 0, so colliding splash particles got shifts faster than their
         // own motion (measured: dam break at dial 25.0 diverged at t = 1.3 s
@@ -1390,6 +1474,7 @@ void Solver::compute_particle_shifting() {
     // reaches 0 exactly one support below the surface layer.
 #pragma omp parallel for schedule(static)
     for (int i = 0; i < n; ++i) {
+        if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         real P = masses[i] / std::max(densities[i], density_floor) * K(i, i).poly6(0) * surface_weight_[i];
         for (int k = off[i]; k < off[i + 1]; ++k) {
             const int j = idx[k];
@@ -1398,6 +1483,7 @@ void Solver::compute_particle_shifting() {
                  surface_weight_[j];
         }
         const real near_surface = smoothstep(0, 0.02, P);
+        near_surface_[i] = near_surface;
         const Vec3 g = shifting_normal_[i];
         const real gl = g.length();
         if (near_surface > 0 && gl > 0) {
@@ -1430,6 +1516,7 @@ void Solver::attract_repulse_particles() {
 
 #pragma omp parallel for schedule(static)
     for (int i = 0; i < n; ++i) {
+        if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         const Vec3 diff = target - positions[i];
         const real d_sq = diff.length_squared();
         if (d_sq >= radius_sq || d_sq < 1e-8) continue;
@@ -1485,13 +1572,14 @@ void Solver::compute_activity() {
     // particle, relative to the flow's characteristic speed. Low = calm (merge),
     // high = active (split).
     const int n = num_of_particles();
-    activity_.assign(n, 0);
+    if (active_.empty() || activity_.size() != static_cast<size_t>(n)) activity_.assign(n, 0);
     const auto& idx = neighbors.neighbor_indices;
     const auto& off = neighbors.neighbor_offsets;
     const real density_floor = params_.target_density * 0.1;
     const real U = std::max(accuracy_.speed_scale, real(1e-9));
 #pragma omp parallel for schedule(static)
     for (int i = 0; i < n; ++i) {
+        if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         Mat3 G;
         for (int k = off[i]; k < off[i + 1]; ++k) {
             const int j = idx[k];

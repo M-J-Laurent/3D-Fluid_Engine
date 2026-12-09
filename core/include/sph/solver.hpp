@@ -170,6 +170,7 @@ public:
     long long total_splits = 0, total_merges = 0;
     long long total_capped_splits = 0;  // splits refused by params.max_particles
     long long total_absorbed = 0;       // orphan fine particles absorbed by a coarser neighbour
+    int last_inactive_ = 0;             // multirate: particles skipped on the last odd substep
     real merge_kinetic_energy_loss = 0;  // [J] KE removed by merging (momentum is conserved, KE can't be)
     // Velocity-gradient activity |grad v| h / U per particle, from the last evaluate().
     const std::vector<real>& activity() const { return activity_; }
@@ -291,8 +292,15 @@ private:
     std::vector<Vec3> surface_normals_;  // CSF colour gradient
     std::vector<Mat3> kernel_correction_;
     std::vector<Vec3> shifting_velocity_;  // per fluid particle, from the last evaluate()
+    // Multirate (params.multirate): active_ is empty on full substeps; on odd
+    // substeps it marks the particles that are re-evaluated (see simulation_step).
+    std::vector<char> active_, next_active_;
+    long long multirate_phase_ = 0;
+    void mark_multirate_active();
+    bool act(int i) const { return active_.empty() || active_[i]; }
     std::vector<Vec3> shifting_normal_;    // concentration gradient (scratch)
     std::vector<real> surface_weight_;     // 1 on the free surface, 0 inside (scratch)
+    std::vector<real> near_surface_;       // 1 within one support of the free surface, 0 deep inside
     std::vector<real> activity_;
     std::vector<char> merge_wanted_;
     std::vector<real> boundary_h_;  // smoothing length per wall particle (finer near refine regions)

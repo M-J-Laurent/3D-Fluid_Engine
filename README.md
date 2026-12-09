@@ -162,12 +162,69 @@ build/release/core/sph_study --config configs/hydrostatic_column.cfg --vary cfl_
 
 Changes smaller than 2 standard errors are reported as "noise": run longer (e.g. on the HPC cluster).
 
+## Solid bodies (obstacles, towed models, floating hulls)
+
+Bodies are boundary particles that move rigidly. The fluid's reaction on them gives the hydrodynamic
+force and torque. Add one config line per body:
+
+```
+body = block box      -0.6 -0.2 0   0.23 0.23 0.23                       # FIXED (default)
+body = ball  sphere   -0.9  0   0   0.25  motion=PRESCRIBED velocity=0.2,0,0 ramp=0.5 ref_cd=1.54
+body = raft  box       0    0.25 0   0.34 0.23 0.34  motion=FREE density=500
+body = hull  cylinder  0   -0.4 0   0.1 0.6 axis=x motion=FREE density=1000
+```
+
+- **FIXED**: an obstacle.
+- **PRESCRIBED**: towed at a set velocity, reached with a smooth ramp.
+- **FREE**: moved by the fluid forces plus gravity (6-DOF rigid body).
+
+`sph_run` prints each body's mean force and torque after `body_stats_start` seconds, and the drag
+coefficient for towed bodies. `sph_study` reports `Cd:NAME` (against `ref_cd=`) and `Fy:NAME`. In Godot,
+`FluidSim.get_bodies()` returns positions, velocities and forces.
+
+Validation scenes:
+- `configs/body_buoyancy.cfg`: Archimedes.
+- `configs/body_float.cfg`: a box floating half-submerged.
+- `configs/body_tow.cfg`: sphere drag at Re 50.
+
+**Drag and viscous flows:** artificial viscosity acts like a kinematic viscosity α·c·h/10, where c is the
+speed of sound. Under gravity, c is set by the water depth, so artificial viscosity can be many times the
+real viscosity and the effective Reynolds number collapses. The accuracy budget prints the factor. For
+drag runs, use `gravConstant = 0` with `characteristic_speed` ≈ 2–3× the flow speed, or finer particles.
+
+## Calibration study
+
+`study/study.py` runs the benchmark matrix that calibrates the accuracy framework's error models:
+- hydrostatic spatial convergence;
+- towed-sphere drag vs the standard curve (resolution, artificial viscosity and Reynolds sweeps);
+- dam-break surge front;
+- time error per integrator;
+- adaptive vs uniform resolution;
+- buoyancy.
+
+`study/fit.py` turns the results into config lines (`error_spatial_coeff/order`, `error_time_*`).
+
+```sh
+python study/study.py --list              # the matrix (local and HPC sizes)
+python study/study.py --local             # small version on this machine, one job at a time
+python study/study.py --slurm jobs/       # one SLURM script per job + jobs/submit_all.sh (HPC sizes)
+python study/fit.py                       # fit / summarize whatever has finished (runs/study/)
+```
+
+For the dam break, `fit.py` compares the surge front with the Ritter shallow-water solution, which is
+an upper bound. To compare against experiment, digitize Martin & Moyce (1952) for the configured
+aspect ratio into `study/data/martin_moyce_1952_n<H/a>.csv` (columns `T,Z`).
+
 ## HPC (Linux)
 
 ```sh
 cmake --preset hpc && cmake --build --preset hpc -j
-OMP_NUM_THREADS=32 build/hpc/core/sph_run --config configs/default.cfg --frames 100000 --every 100 --out $SCRATCH/run1
+OMP_NUM_THREADS=32 build/hpc/core/sph_run --config configs/default.cfg --frames 100000 --every 100 --out $SCRATCH/run1 --priority normal
 ```
 
 Configure on a compute node so `-march=native` matches the hardware. Results are deterministic
 for a given seed regardless of thread count.
+
+By default the programs leave 2 hardware threads free and run at below-normal priority, to keep a
+desktop responsive. On a cluster, `OMP_NUM_THREADS` (or `--threads`) and `--priority normal` give
+full speed. The study's SLURM scripts already do this.

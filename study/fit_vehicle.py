@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Fit a vehicle's hydrodynamic coefficients (Fossen model, core/include/sph/vehicle.hpp)
+from towed SPH runs of its hull.
+
+  python study/fit_vehicle.py --run   [options]   # tow runs (one at a time, time-limited) + fit
+  python study/fit_vehicle.py         [options]   # fit only, from runs/vehicle/
+  python study/fit_vehicle.py --slurm DIR         # write SLURM scripts for the tow runs (HPC sizes)
+
+Hull: a cylinder along x (the tube design), --radius and --half-length [m].
+For each axis in --axes (x = surge, z = sway, y = heave) and each speed in --speeds,
+the hull is towed (PRESCRIBED, smooth ramp) through configs/vehicle_tow_tank.cfg:
+  - steady phase:  F = -(d_l U + d_q U |U|)            -> linear / quadratic damping
+  - ramp phase:    F = -(m_a a + d_l v + d_q v |v|)    -> added mass m_a
+Rotational DOFs (roll, yaw, pitch) are NOT towed (bodies have no prescribed
+rotation yet); they are estimated from slender-body theory and marked as such.
+
+Output: vehicle config lines to paste into a vehicle file (see vehicle.hpp).
+Limits: at real water viscosity the boundary layer is far below SPH resolution,
+so friction drag is not resolved (form drag is); see CLAUDE.md "Solid bodies".
+"""
+import argparse
+import csv
+import math
+import os
+import shlex
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT = os.path.join(ROOT, "runs", "vehicle")
+TANK = "configs/vehicle_tow_tank.cfg"
+AXIS = {"x": (1, 0, 0), "y": (0, 1, 0), "z": (0, 0, 1)}
+DOF = {"x": 0, "y": 1, "z": 2}  # body frame: x surge, y heave, z sway
+
+
+def exe(name):
+    for sub in ("build/release/core", "build/hpc/core"):
+        for ext in ("", ".exe"):
+            p = os.path.join(ROOT, sub, name + ext)
+            if os.path.exists(p):
+                return p
+    return name
+
+
+def run_cmd(a, axis, U):
+    d = AXIS[axis]
+    v = ",".join(str(U * c) for c in d)
+    # Start 0.8 m from the upstream end for x tows, centred otherwise.
+    start = -1.2 if axis == "x" else 0.0
+    body = (f"hull cylinder {start} 0 0 {a.radius} {a.half_length} axis=x motion=PRESCRIBED "
+            f"velocity={v} ramp={a.ramp}")
+    travel = 2.2 if axis == "x" else 0.25
+    frames = int(60 * min(a.duration, a.ramp + travel / max(U, 1e-6)))
+    out = os.path.join(OUT, f"{axis}_{U:g}")
+    cmd = [exe("sph_run"), "--config", TANK, "--set", "body=" + body, "--set", f"body_stats_start={a.ramp + 0.3}",
+           "--frames", str(frames), "--every", "0", "--out", out, "--priority", "low"]
+    if a.dial:
+        cmd += ["--set", f"order_of_inacuracy={a.dial}"]
+    return cmd, out
+
+
+def read_bodies(path):
+    rows = []
+    with open(path) as f:
+        for r in csv.DictReader(f):
+            rows.append({k: (float(v) if k != "body" else v) for k, v in r.items()})
+    return rows
+
+
+def lsq(A, b):
+    """Least squares for a tiny system (normal equations)."""
+    n = len(A[0])
+    M = [[sum(r[i] * r[j] for r in A) for j in range(n)] for i in range(n)]
+    y = [sum(r[i] * bb for r, bb in zip(A, b)) for i in range(n)]
+    for i in range(n):  # Gauss-Jordan
+        p = max(range(i, n), key=lambda k: abs(M[k][i]))
+        M[i], M[p] = M[p], M[i]
+        y[i], y[p] = y[p], y[i]
+        if abs(M[i][i]) < 1e-300:
+            return None
+        for k in range(n):
+            if k != i:
+                f = M[k][i] / M[i][i]
+                M[k] = [mk - f * mi for mk, mi in zip(M[k], M[i])]
+                y[k] -= f * y[i]
+    return [y[i] / M[i][i] for i in range(n)]
+
+
+def fit_axis(a, axis):
+    k = DOF[axis]
+    comp = "xyz"[k]
+    steady, ramp = [], []
+    for U in a.speeds:
+        path = os.path.join(OUT, f"{axis}_{U:g}", "bodies.csv")
+        if not os.path.exists(path):
+            continue
+        rows = read_bodies(path)
+        for r in rows:
+            F = r["fp" + comp] + r["fv" + comp]
+            v = r["v" + comp]
+            acc = r["a" + comp]
+            if r["time"] > a.ramp + 0.3:
+                steady.append((v, F))
+            elif 0.15 * a.ramp < r["time"] < 0.85 * a.ramp:
+                ramp.append((v, acc, F))
+    if len(steady) < 2:
+        return None
+    # Steady: -F = d_l v + d_q v|v|
+    sol = lsq([[v, v * abs(v)] for v, _ in steady], [-F for _, F in steady])
+    if not sol:
+        return None
+    dl, dq = max(sol[0], 0.0), max(sol[1], 0.0)
+    ma = None
+    if len(ramp) >= 3:
+        num = sum(acc * (-F - dl * v - dq * v * abs(v)) for v, acc, F in ramp)
+        den = sum(acc * acc for _, acc, _ in ramp)
+        if den > 0:
+            ma = max(num / den, 0.0)
+    return dl, dq, ma, len(steady), len(ramp)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--radius", type=float, default=0.1)
+    ap.add_argument("--half-length", type=float, default=0.6)
+    ap.add_argument("--speeds", type=lambda s: [float(x) for x in s.split(",")], default=[0.1, 0.2, 0.4])
+    ap.add_argument("--axes", default="x,z")
+    ap.add_argument("--ramp", type=float, default=1.0)
+    ap.add_argument("--duration", type=float, default=8.0)
+    ap.add_argument("--dial", type=float, default=None, help="override order_of_inacuracy")
+    ap.add_argument("--run", action="store_true")
+    ap.add_argument("--timeout", type=int, default=40, help="minutes per local run")
+    ap.add_argument("--slurm", metavar="DIR")
+    a = ap.parse_args()
+    axes = a.axes.split(",")
+
+    if a.slurm:
+        os.makedirs(a.slurm, exist_ok=True)
+        with open(os.path.join(a.slurm, "submit_vehicle.sh"), "w", newline="\n") as sub:
+            for axis in axes:
+                for U in a.speeds:
+                    cmd, out = run_cmd(a, axis, U)
+                    cmd[cmd.index("low")] = "normal"
+                    s = os.path.join(a.slurm, f"vehicle_{axis}_{U:g}.sbatch")
+                    with open(s, "w", newline="\n") as f:
+                        f.write("#!/bin/bash\n#SBATCH --job-name=vehicle_tow\n#SBATCH --time=08:00:00\n"
+                                "#SBATCH --cpus-per-task=32\n#SBATCH --output=" + out + ".log\n"
+                                "export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK\ncd " + ROOT + "\n"
+                                + " ".join(shlex.quote(c) for c in cmd) + "\n")
+                    sub.write(f"sbatch {shlex.quote(s)}\n")
+        print(f"wrote tow jobs to {a.slurm} (submit_vehicle.sh)")
+        return
+
+    if a.run:
+        os.makedirs(OUT, exist_ok=True)
+        for axis in axes:
+            for U in a.speeds:
+                cmd, out = run_cmd(a, axis, U)
+                print(f"[tow {axis} {U} m/s] " + " ".join(shlex.quote(c) for c in cmd), flush=True)
+                try:
+                    with open(out + ".log", "w") as log:
+                        subprocess.run(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=a.timeout * 60)
+                except subprocess.TimeoutExpired:
+                    print("    TIMEOUT", flush=True)
+
+    L = 2 * a.half_length
+    r = a.radius
+    vol = math.pi * r * r * L
+    rho = 1000.0
+    added = [0.0] * 6
+    lin = [0.0] * 6
+    quad = [0.0] * 6
+    measured = set()
+    for axis in axes:
+        res = fit_axis(a, axis)
+        if not res:
+            print(f"# {axis}: no tow data in {OUT}")
+            continue
+        dl, dq, ma, ns, nr = res
+        k = DOF[axis]
+        lin[k], quad[k] = dl, dq
+        if ma is not None:
+            added[k] = ma
+        measured.add(k)
+        print(f"# {axis}: d_l {dl:.4g}, d_q {dq:.4g}, added mass {ma if ma is not None else float('nan'):.4g} kg"
+              f"  ({ns} steady / {nr} ramp samples)")
+    # Slender-body estimates for what was not towed.
+    est = {1: rho * vol, 2: rho * vol, 0: 0.1 * rho * vol}  # heave/sway ~ displaced mass, surge ~10%
+    for k, v in est.items():
+        if k not in measured:
+            added[k] = v
+    # Rotational: pitch/yaw added inertia ~ rho pi r^2 L^3 / 12 (slender body), roll ~ 0;
+    # damping from the sway coefficients integrated over the length (strip theory).
+    added[4] = added[5] = rho * math.pi * r * r * L ** 3 / 12
+    for kr, kt in ((4, 2), (5, 1)):  # yaw (about y) <- sway (z); pitch (about z) <- heave (y)
+        lin[kr] = lin[kt] * L * L / 12 if lin[kt] else 0.0
+        quad[kr] = quad[kt] * L ** 3 / 32 if quad[kt] else 0.0
+    if not lin[1] and lin[2]:
+        lin[1], quad[1] = lin[2], quad[2]  # axisymmetric hull: heave = sway
+    if not lin[2] and lin[1]:
+        lin[2], quad[2] = lin[1], quad[1]
+    lin[3] = 0.1 * lin[4]
+    quad[3] = 0.1 * quad[4]
+    print(f"# vehicle coefficients (hull r {r} m, L {L} m). Measured DOFs: "
+          + ",".join("xyz"[k] for k in sorted(measured)) + "; others are slender-body ESTIMATES")
+    print(f"volume = {vol:.6g}")
+    print("added_mass = " + " ".join(f"{v:.5g}" for v in added))
+    print("linear_damping = " + " ".join(f"{v:.5g}" for v in lin))
+    print("quadratic_damping = " + " ".join(f"{v:.5g}" for v in quad))
+
+
+if __name__ == "__main__":
+    main()

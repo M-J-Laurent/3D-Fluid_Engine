@@ -1,0 +1,145 @@
+#pragma once
+// Vehicle models for control design, behind ONE sensor/actuator interface so
+// control code runs unchanged against:
+//   - FossenVehicle: a coefficient-based 6-DOF model (Fossen 2011, "Handbook of
+//     Marine Craft Hydrodynamics and Motion Control"), thousands of times
+//     faster than real time; coefficients fitted from SPH runs (study/fit_vehicle.py);
+//   - SphVehicle: the same vehicle as a FREE body in the full SPH simulation.
+//
+// Frames: world = the simulation's (x, y up, z), metres. Body frame: x forward
+// (the hull axis, along which the trim weight slides), y up, z starboard.
+// Body velocities nu = [u v w | p q r] are in the body frame.
+//
+// Model:  M nu_dot + C(nu) nu + D(nu) nu + g(eta) = tau
+//   M = M_RB + M_A (rigid body about the CG + diagonal added mass),
+//   C(nu) = rigid-body + added-mass Coriolis/centripetal terms,
+//   D(nu) = diag(linear) + diag(quadratic) |nu|,
+//   g(eta) = weight at the CG and buoyancy at the CB (world vertical),
+//   tau = thrusters (+ any external force).
+// The trim weight (the user's sliding-weight design) moves the CG along body x:
+// r_g = (m_hull r_g,hull + m_w x_w e_x) / m. That is what pitches the vehicle.
+
+#include <string>
+#include <vector>
+
+#include "sph/vec3.hpp"
+
+namespace sph {
+
+class Solver;
+
+struct Thruster {
+    Vec3 position{};   // body frame [m], relative to the hull reference point
+    Vec3 direction{1, 0, 0};  // body frame, unit
+    real max_thrust = 10;     // N (commands are clamped to +-max)
+};
+
+struct VehicleSpec {
+    std::string name = "vehicle";
+    real hull_mass = 10;         // kg, without the trim weight
+    Vec3 hull_cg{0, -0.02, 0};   // body frame [m], hull alone
+    Mat3 hull_inertia;           // about the hull CG, body frame [kg m^2]
+    real volume = 0.01;          // displaced volume [m^3]
+    Vec3 cb{};                   // centre of buoyancy, body frame [m]
+    real trim_mass = 1;          // kg of sliding weight
+    real trim_min = -0.2, trim_max = 0.2;  // travel along body x [m]
+    real trim_speed = 0.05;      // m/s the weight can move
+    real added_mass[6] = {0, 0, 0, 0, 0, 0};       // X_udot.. as positive masses/inertias
+    real linear_damping[6] = {0, 0, 0, 0, 0, 0};   // N/(m/s), N m/(rad/s)
+    real quadratic_damping[6] = {0, 0, 0, 0, 0, 0};
+    real water_density = 1000;
+    real gravity = 9.81;
+    std::vector<Thruster> thrusters;
+};
+
+// "key = value" lines (vehicle config; also used by study/fit_vehicle.py output):
+//   hull_mass, hull_cg = x y z, hull_inertia = Ixx Iyy Izz, volume, cb = x y z,
+//   trim_mass, trim_range = min max, trim_speed,
+//   added_mass = 6 values, linear_damping = 6, quadratic_damping = 6,
+//   thruster = px py pz  dx dy dz  max
+bool load_vehicle_spec(const std::string& path, VehicleSpec& out, std::string* err);
+bool set_vehicle_param(VehicleSpec& v, const std::string& key, const std::string& value, std::string* err);
+
+// What the controller can command.
+struct ActuatorCommand {
+    std::vector<real> thrust;  // per thruster, N
+    real trim_position = 0;    // target position of the sliding weight along body x [m]
+};
+
+// What the controller can read (ideal sensors; add noise/bias in the controller tests).
+struct SensorReadings {
+    real time = 0;
+    Vec3 specific_force{};   // IMU accelerometer, body frame [m/s^2] (a - g, gravity included)
+    Vec3 angular_rate{};     // gyro, body frame [rad/s]
+    Mat3 orientation;        // body -> world (an AHRS output)
+    real depth = 0;          // below the reference surface [m]
+    real pressure = 0;       // hydrostatic gauge pressure at the reference point [Pa]
+    Vec3 velocity_body{};    // DVL, body frame [m/s]
+    Vec3 position{};         // world [m] (GPS at the surface / acoustic positioning)
+    real trim_position = 0;  // where the sliding weight is [m]
+};
+
+// The one interface both models implement.
+class VehicleIO {
+public:
+    virtual ~VehicleIO() = default;
+    virtual void command(const ActuatorCommand& c) = 0;
+    virtual void step(real dt) = 0;
+    virtual SensorReadings sense() const = 0;
+    virtual const VehicleSpec& spec() const = 0;
+};
+
+class FossenVehicle final : public VehicleIO {
+public:
+    explicit FossenVehicle(const VehicleSpec& s, real surface_y = 0);
+    void command(const ActuatorCommand& c) override { cmd_ = c; }
+    void step(real dt) override;  // RK4 on (eta, nu); the trim weight slews at trim_speed
+    SensorReadings sense() const override;
+    const VehicleSpec& spec() const override { return spec_; }
+
+    // State (public for tests/plots).
+    Vec3 position{};          // world, reference point
+    Mat3 R = Mat3::identity();  // body -> world
+    real nu[6] = {0, 0, 0, 0, 0, 0};
+    real trim = 0;            // current weight position
+    real time = 0;
+    Vec3 external_force{}, external_torque{};  // world, optional disturbances
+
+private:
+    void derivatives(const Vec3& pos, const Mat3& R, const real* nu, real* nu_dot) const;
+    VehicleSpec spec_;
+    ActuatorCommand cmd_;
+    real surface_y_;
+    real last_nu_dot_[6] = {0, 0, 0, 0, 0, 0};
+};
+
+// The vehicle as a FREE body in the SPH sim: the body named spec.name must
+// exist in the solver's config with motion=FREE. Thrusters and the trim
+// weight act through Solver::set_body_load / set_body_mass_properties.
+class SphVehicle final : public VehicleIO {
+public:
+    SphVehicle(Solver& solver, const VehicleSpec& s, real surface_y = 0);
+    void command(const ActuatorCommand& c) override { cmd_ = c; }
+    void step(real dt) override;  // advances the SPH sim by dt (substeps inside)
+    SensorReadings sense() const override;
+    const VehicleSpec& spec() const override { return spec_; }
+    bool ok() const { return body_ >= 0; }
+
+private:
+    void apply_mass_properties();
+    Solver& solver_;
+    VehicleSpec spec_;
+    ActuatorCommand cmd_;
+    int body_ = -1;
+    real trim_ = 0;
+    real surface_y_;
+    Vec3 last_v_{};
+    Vec3 last_accel_{};
+};
+
+// Helpers.
+Vec3 vehicle_cg(const VehicleSpec& s, real trim);          // body frame
+Mat3 vehicle_inertia_about_cg(const VehicleSpec& s, real trim);
+Vec3 euler_from_rotation(const Mat3& R);                   // (roll about x, yaw about y, pitch about z) [rad]
+
+}  // namespace sph

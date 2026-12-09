@@ -135,7 +135,7 @@ int main(int argc, char** argv) {
     }
     if (accuracy_only) return 0;
 
-    std::ofstream stats_file;
+    std::ofstream stats_file, bodies_file;
     if (!out_dir.empty()) {
         std::error_code ec;
         fs::create_directories(out_dir, ec);
@@ -144,7 +144,25 @@ int main(int argc, char** argv) {
         std::ofstream(fs::path(out_dir) / "accuracy.txt") << solver.accuracy_budget().report();
         stats_file.open(fs::path(out_dir) / "stats.csv");
         stats_file << sph::stats_csv_header() << "\n";
+        if (!solver.bodies().empty()) {
+            bodies_file.open(fs::path(out_dir) / "bodies.csv");
+            bodies_file << "frame,time,body,x,y,z,vx,vy,vz,ax,ay,az,wx,wy,wz,"
+                           "fpx,fpy,fpz,fvx,fvy,fvz,tx,ty,tz\n";
+        }
     }
+    auto write_bodies = [&](long long f) {
+        if (!bodies_file) return;
+        for (const sph::Body& b : solver.bodies()) {
+            char buf[512];
+            std::snprintf(buf, sizeof buf,
+                          "%lld,%.9g,%s,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,"
+                          "%.9g,%.9g,%.9g,%.9g\n",
+                          f, solver.time, b.spec.name.c_str(), b.x.x, b.x.y, b.x.z, b.v.x, b.v.y, b.v.z, b.a.x, b.a.y,
+                          b.a.z, b.w.x, b.w.y, b.w.z, b.force_pressure.x, b.force_pressure.y, b.force_pressure.z,
+                          b.force_viscous.x, b.force_viscous.y, b.force_viscous.z, b.torque.x, b.torque.y, b.torque.z);
+            bodies_file << buf;
+        }
+    };
     auto write_frame = [&](long long f) {
         if (out_dir.empty() || every <= 0 || f % every != 0) return true;
         char name[64];
@@ -175,6 +193,7 @@ int main(int argc, char** argv) {
         s = solver.compute_stats();
         const std::string row = sph::stats_csv_row(f, solver.time, sub, driver.cfl_ratio, s);
         if (stats_file) stats_file << row << "\n";
+        write_bodies(f);
         if (!quiet && log_every > 0 && (f % log_every == 0 || f == frames)) {
             std::printf("%s\n", row.c_str());
             std::fflush(stdout);  // a killed run keeps its log

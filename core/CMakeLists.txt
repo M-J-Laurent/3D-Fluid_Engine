@@ -13,6 +13,7 @@ add_library(sph_core_obj OBJECT
   src/runtime.cpp
   src/spatial_hash.cpp
   src/solver.cpp
+  src/vehicle.cpp
 )
 target_include_directories(sph_core_obj PUBLIC include)
 set_target_properties(sph_core_obj PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -49,6 +50,9 @@ target_link_libraries(sph_run PRIVATE sph_core)
 
 add_executable(sph_study apps/sph_study.cpp)
 target_link_libraries(sph_study PRIVATE sph_core)
+
+add_executable(sph_vehicle apps/sph_vehicle.cpp)
+target_link_libraries(sph_vehicle PRIVATE sph_core)
 
 if(SPH_BUILD_TESTS)
   add_executable(sph_tests tests/test_main.cpp)

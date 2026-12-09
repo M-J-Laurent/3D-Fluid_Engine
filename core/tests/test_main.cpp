@@ -16,6 +16,7 @@
 
 #include "sph/calibration.hpp"
 #include "sph/runtime.hpp"
+#include "sph/vehicle.hpp"
 #include "sph/kernels.hpp"
 #include "sph/neighbors.hpp"
 #include "sph/params.hpp"
@@ -826,6 +827,74 @@ void test_body_buoyancy() {
     CHECK(std::hypot(F.x, F.z) < 0.01 * expected);
 }
 
+VehicleSpec test_vehicle() {
+    // A 1.2 m, 0.2 m diameter neutrally buoyant tube with a 1 kg sliding weight.
+    VehicleSpec v;
+    v.volume = 3.14159265358979 * 0.1 * 0.1 * 1.2;
+    const real m = v.water_density * v.volume;
+    v.trim_mass = 1;
+    v.hull_mass = m - v.trim_mass;
+    v.hull_cg = {0, -0.02, 0};  // CG below the CB: pendulum-stable
+    v.hull_inertia = Mat3::identity() * 0;
+    v.hull_inertia.m[0][0] = 0.5 * v.hull_mass * 0.01;
+    v.hull_inertia.m[1][1] = v.hull_inertia.m[2][2] = v.hull_mass * (3 * 0.01 + 1.44) / 12;
+    v.added_mass[1] = v.added_mass[2] = m;  // slender body: ~displaced mass sideways
+    for (int a = 0; a < 6; ++a) { v.linear_damping[a] = 2; v.quadratic_damping[a] = 10; }
+    Thruster t;
+    t.position = {-0.6, 0, 0};
+    t.direction = {1, 0, 0};
+    t.max_thrust = 20;
+    v.thrusters.push_back(t);
+    return v;
+}
+
+void test_vehicle_restoring_and_trim() {
+    // Level: CG below CB rights a 10 degree pitch. Trim: moving the weight to
+    // x_w pitches the vehicle until the CG is under the CB: tan(theta) = x_g / y_g.
+    VehicleSpec spec = test_vehicle();
+    FossenVehicle v(spec, 5.0);
+    const real a = 10 * 3.14159265358979 / 180;
+    Mat3 Rz = Mat3::identity();
+    Rz.m[0][0] = std::cos(a); Rz.m[0][1] = -std::sin(a); Rz.m[1][0] = std::sin(a); Rz.m[1][1] = std::cos(a);
+    v.R = Rz;
+    for (int k = 0; k < 6000; ++k) v.step(0.01);
+    const Vec3 e0 = euler_from_rotation(v.R);
+    std::printf("  from 10 deg: pitch %.3f deg after 60 s\n", e0.z * 180 / 3.14159265358979);
+    CHECK(std::fabs(e0.z) < 0.01);
+    ActuatorCommand c;
+    c.thrust = {0};
+    c.trim_position = 0.15;
+    v.command(c);
+    for (int k = 0; k < 12000; ++k) v.step(0.01);
+    const Vec3 cg = vehicle_cg(spec, 0.15);
+    const real expected = std::atan(cg.x / cg.y);  // y_g < 0: weight forward -> nose down
+    const Vec3 e1 = euler_from_rotation(v.R);
+    std::printf("  trim 0.15 m: pitch %.3f deg (expected %.3f deg), trim at %.3f m\n", e1.z * 180 / 3.14159265358979,
+                expected * 180 / 3.14159265358979, v.sense().trim_position);
+    CHECK(std::fabs(e1.z - expected) < 0.01 * std::fabs(expected) + 1e-4);
+}
+
+void test_vehicle_thrust_speed() {
+    // Constant thrust T against damping d_l u + d_q u^2 reaches u* with
+    // d_q u*^2 + d_l u* = T. Sensors: DVL reads u*, the IMU reads +g up when level.
+    VehicleSpec spec = test_vehicle();
+    // Thrust line through the CG, so thrust doesn't pitch the vehicle (on the
+    // hull axis, 2 cm above the CG, it pitched ~10 degrees nose down).
+    spec.thrusters[0].position.y = vehicle_cg(spec, 0).y;
+    FossenVehicle v(spec, 5.0);
+    ActuatorCommand c;
+    c.thrust = {8};
+    v.command(c);
+    for (int k = 0; k < 6000; ++k) v.step(0.01);
+    const real dl = spec.linear_damping[0], dq = spec.quadratic_damping[0];
+    const real u = (-dl + std::sqrt(dl * dl + 4 * dq * 8)) / (2 * dq);
+    const SensorReadings s = v.sense();
+    std::printf("  surge %.4f m/s (expected %.4f), IMU (%.3f %.3f %.3f)\n", s.velocity_body.x, u, s.specific_force.x,
+                s.specific_force.y, s.specific_force.z);
+    CHECK(std::fabs(s.velocity_body.x - u) < 1e-3 * u);
+    CHECK(std::fabs(s.specific_force.y - spec.gravity) < 0.05);
+}
+
 void test_hash_extreme_positions() {
     // A diverged particle (huge or infinite position) must not hang the cell
     // loops: cells clamp to +-2^30, so ++x can never overflow (it hung a run).
@@ -1045,6 +1114,8 @@ const TestCase kTests[] = {
     {"hash_extreme_positions", test_hash_extreme_positions},
     {"body_spec_roundtrip", test_body_spec_roundtrip},
     {"body_buoyancy", test_body_buoyancy},
+    {"vehicle_restoring_and_trim", test_vehicle_restoring_and_trim},
+    {"vehicle_thrust_speed", test_vehicle_thrust_speed},
     {"split_merge_conservation", test_split_merge_conservation},
     {"time_error_measurement", test_time_error_measurement},
     {"planner_meets_goals", test_planner_meets_goals},

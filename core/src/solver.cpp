@@ -300,6 +300,8 @@ void Solver::add_bodies_to_boundary(int layers) {
             b.x = csum / static_cast<real>(cells);
             for (Vec3& l : b.local) l += spec.center - b.x;
         }
+        b.x_com = b.x;
+        b.v_com = b.v;
         bodies_.push_back(std::move(b));
     }
 }
@@ -332,14 +334,18 @@ void Solver::update_bodies(real dt) {
             b.x += (b.v + v1) * (0.5 * dt);
             b.v = v1;
             b.a = prescribed_acceleration(b.spec, time + dt);
-        } else {  // FREE
-            b.a = F / b.mass + g;
-            b.v += b.a * dt;
-            b.x += b.v * dt;
+            b.x_com = b.x + b.R * b.com_local;
+            b.v_com = b.v;
+        } else {  // FREE: Newton-Euler on the centre of mass
+            const Vec3 r = b.R * b.com_local;  // reference point -> CoM
+            const Vec3 torque_com = b.torque - cross(r, F) + b.external_torque;
+            b.a = (F + b.external_force) / b.mass + g;
+            b.v_com += b.a * dt;
+            b.x_com += b.v_com * dt;
             // Euler's equations in the world frame: I_w = R I_b R^T.
             const Mat3 Iw = b.R * b.inertia_body * b.R.transposed();
             Mat3 Iinv;
-            if (Iw.inverse(&Iinv, 1e-300)) b.w += Iinv * (b.torque - cross(b.w, Iw * b.w)) * dt;
+            if (Iw.inverse(&Iinv, 1e-300)) b.w += Iinv * (torque_com - cross(b.w, Iw * b.w)) * dt;
             // R <- exp([w dt]) R (Rodrigues), then re-orthonormalize.
             const real ang = b.w.length() * dt;
             if (ang > 0) {
@@ -356,10 +362,42 @@ void Solver::update_bodies(real dt) {
                 const Vec3 c2 = cross(c0, c1);
                 for (int r = 0; r < 3; ++r) { b.R.m[r][0] = c0[r]; b.R.m[r][1] = c1[r]; b.R.m[r][2] = c2[r]; }
             }
+            const Vec3 r1 = b.R * b.com_local;
+            b.x = b.x_com - r1;
+            b.v = b.v_com - cross(b.w, r1);
         }
         place_body_particles(b);
         boundary_moved_ = true;
     }
+}
+
+void Solver::set_body_load(int k, const Vec3& force, const Vec3& torque) {
+    if (k < 0 || k >= static_cast<int>(bodies_.size())) return;
+    bodies_[k].external_force = force;
+    bodies_[k].external_torque = torque;
+}
+
+void Solver::set_body_mass_properties(int k, real mass, const Vec3& com_local, const Mat3& inertia_about_com) {
+    // The first call places the CoM inside the body as it stands. Later calls
+    // are internal mass moves (a vehicle's trim weight): the CoM stays where it
+    // is in the world and the hull shifts around it (momentum conserved).
+    if (k < 0 || k >= static_cast<int>(bodies_.size()) || !(mass > 0)) return;
+    Body& b = bodies_[k];
+    b.mass = mass;
+    b.inertia_body = inertia_about_com;
+    if (!b.mass_set) {
+        b.com_local = com_local;
+        b.x_com = b.x + b.R * com_local;
+        b.v_com = b.v + cross(b.w, b.R * com_local);
+        b.mass_set = true;
+        return;
+    }
+    b.com_local = com_local;
+    const Vec3 r = b.R * com_local;
+    b.x = b.x_com - r;
+    b.v = b.v_com - cross(b.w, r);
+    place_body_particles(b);
+    boundary_moved_ = true;
 }
 
 void Solver::collect_body_forces() {
@@ -1318,7 +1356,15 @@ void Solver::compute_particle_shifting() {
                 coverage += vb * kb.poly6(r);
             }
         const real Ui = local_speed ? velocities[i].length() : U;
-        shifting_velocity_[i] = shift * (-A * Ui * smoothing_lengths[i]);
+        Vec3 du = shift * (-A * Ui * smoothing_lengths[i]);
+        // Smooth cap at half the speed scale: the Spiky gradient stays large as
+        // r -> 0, so colliding splash particles got shifts faster than their
+        // own motion (measured: dam break at dial 25.0 diverged at t = 1.3 s
+        // with A = 2; stable with A <= 1). du / sqrt(1 + (|du|/u_max)^2) is
+        // smooth (keeps the integrators' order) and ~du when small.
+        const real u_max = 0.5 * Ui + 1e-12;
+        du = du / std::sqrt(1 + du.length_squared() / (u_max * u_max));
+        shifting_velocity_[i] = du;
         shifting_normal_[i] = grad_c;
         surface_weight_[i] = 1 - smoothstep(0.75, 0.95, coverage);  // 1 = on the free surface
     }
@@ -1864,6 +1910,7 @@ SimStats Solver::compute_stats() const {
     const real rho0 = params_.target_density, g = params_.tait_gamma;
     real dsum = 0, psum = 0;
     s.top_y = -std::numeric_limits<real>::infinity();
+    s.front_x = -std::numeric_limits<real>::infinity();
     s.min_density = std::numeric_limits<real>::infinity();
     s.max_density = -std::numeric_limits<real>::infinity();
     for (int i = 0; i < n; ++i) {
@@ -1891,6 +1938,7 @@ SimStats Solver::compute_stats() const {
                                   1 / r - 1 / rho0);
         }
         s.top_y = std::max(s.top_y, p.y);
+        s.front_x = std::max(s.front_x, p.x);
     }
     s.avg_density = dsum / n;
     s.avg_pressure = psum / n;

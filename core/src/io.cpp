@@ -26,17 +26,17 @@ bool write_frame_csv(const Solver& solver, const std::string& path, std::string*
 std::string stats_csv_header() {
     return "frame,time,substeps,cfl_ratio,particles,avg_density,min_density,max_density,avg_pressure,max_pressure,"
            "max_speed,min_neighbors,avg_neighbors,max_neighbors,above_domain,non_finite,"
-           "kinetic_energy,potential_energy,internal_energy,max_compression,mach_number,top_y";
+           "kinetic_energy,potential_energy,internal_energy,max_compression,mach_number,top_y,front_x";
 }
 
 std::string stats_csv_row(long long frame, double time, int substeps, double cfl_ratio, const SimStats& s) {
     char buf[768];
     std::snprintf(buf, sizeof buf,
-                  "%lld,%.9g,%d,%.4g,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%d,%.4g,%d,%d,%d,%.9g,%.9g,%.9g,%.6g,%.6g,%.6g", frame,
+                  "%lld,%.9g,%d,%.4g,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%d,%.4g,%d,%d,%d,%.9g,%.9g,%.9g,%.6g,%.6g,%.6g,%.6g", frame,
                   time, substeps, cfl_ratio, s.num_particles, s.avg_density, s.min_density, s.max_density,
                   s.avg_pressure, s.max_pressure, s.max_speed, s.min_neighbors, s.avg_neighbors, s.max_neighbors,
                   s.above_domain, s.non_finite, s.kinetic_energy, s.potential_energy, s.internal_energy,
-                  s.max_compression, s.mach_number, s.top_y);
+                  s.max_compression, s.mach_number, s.top_y, s.front_x);
     return buf;
 }
 

@@ -67,6 +67,7 @@ struct SimStats {
     // artificial viscosity only remove energy. A rise means the numerics add energy.
     real internal_energy = 0;   // [J]
     real top_y = 0;             // highest finite fluid particle [m] (free-surface height indicator)
+    real front_x = 0;           // largest x of any fluid particle [m] (dam-break surge front)
     // Largest compression max(rho/rho0 - 1). Weakly-compressible SPH stands
     // in for incompressible water, so this is the compressibility error (~Mach^2).
     real max_compression = 0;
@@ -239,6 +240,11 @@ public:
     const std::vector<Vec3>& shifting_velocity() const { return shifting_velocity_; }
     const std::vector<Body>& bodies() const { return bodies_; }
     int body_index(const std::string& name) const;
+    // External load on a FREE body (world frame; force at the CoM, torque about it).
+    void set_body_load(int k, const Vec3& force, const Vec3& torque);
+    // Mass, CoM (body frame, relative to the body's reference point) and inertia
+    // about the CoM. Later calls move the CoM internally (trim weight).
+    void set_body_mass_properties(int k, real mass, const Vec3& com_local, const Mat3& inertia_about_com);
     void clamp_velocities();
 
     int find_closest_particle_to_ray(const Vec3& origin, const Vec3& dir) const;

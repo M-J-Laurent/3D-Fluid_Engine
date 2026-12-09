@@ -93,6 +93,8 @@ bool parse_body_spec(const std::string& text, BodySpec& out, std::string* err) {
             if (!to_real(val, b.ramp_time) || b.ramp_time < 0) return fail("ramp expects a time >= 0");
         } else if (key == "density") {
             if (!to_real(val, b.density) || !(b.density > 0)) return fail("density expects a value > 0");
+        } else if (key == "ref_cd") {
+            if (!to_real(val, b.ref_cd) || b.ref_cd < 0) return fail("ref_cd expects a value >= 0");
         } else if (key == "axis") {
             if (val == "x") b.axis = 0;
             else if (val == "y") b.axis = 1;
@@ -121,6 +123,7 @@ std::string format_body_spec(const BodySpec& b) {
         s += " velocity=" + fmt(b.velocity.x) + "," + fmt(b.velocity.y) + "," + fmt(b.velocity.z) +
              " ramp=" + fmt(b.ramp_time);
     if (b.motion == BodyMotion::FREE) s += " density=" + fmt(b.density);
+    if (b.ref_cd > 0) s += " ref_cd=" + fmt(b.ref_cd);
     return s;
 }
 

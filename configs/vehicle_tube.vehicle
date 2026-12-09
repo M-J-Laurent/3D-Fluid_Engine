@@ -1,0 +1,25 @@
+# Example vehicle for the Fossen model (core/include/sph/vehicle.hpp): the
+# long-tube design with a sliding trim weight. Body frame: x forward (tube
+# axis), y up, z starboard; origin = hull centroid (= centre of buoyancy).
+# Hydrodynamic coefficients: placeholders of the right order. Replace them with
+# study/fit_vehicle.py output (towed SPH runs of this hull).
+
+name = hull
+volume = 0.0377               # pi * 0.1^2 * 1.2 m^3 (neutral at 37.7 kg)
+hull_mass = 36.7              # kg without the trim weight
+hull_cg = 0 -0.02 0           # 2 cm below the CB: pendulum-stable in roll/pitch
+hull_inertia = 0.18 4.5 4.5   # kg m^2 about the hull CG (tube of 0.1 m radius, 1.2 m)
+cb = 0 0 0
+trim_mass = 1.0               # kg sliding weight
+trim_range = -0.5 0.5         # m of travel along the tube
+trim_speed = 0.05             # m/s
+
+#                  surge  heave  sway   roll   yaw    pitch
+added_mass        = 3.8    37.7   37.7   0      4.5    4.5
+linear_damping    = 2      20     20     0.2    2.4    2.4
+quadratic_damping = 8      60     60     0.1    5.4    5.4
+
+# thruster = px py pz  dx dy dz  max_thrust_N
+thruster = -0.6 0 0     1 0 0   20     # stern, forward thrust
+thruster = 0.45 0 0     0 1 0   5      # bow vertical
+thruster = -0.45 0 0    0 1 0   5      # stern vertical

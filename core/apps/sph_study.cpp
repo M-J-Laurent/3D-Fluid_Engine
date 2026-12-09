@@ -130,7 +130,10 @@ int main(int argc, char** argv) {
     }
     std::printf("runtime: %s\n", sph::apply_runtime_defaults(threads_requested, low_priority).c_str());
     if (vary_key.empty() || values.size() < 2) { usage(); return 1; }
-    if (base.probes.empty()) { std::fprintf(stderr, "the config has no probes to measure\n"); return 1; }
+    if (base.probes.empty() && base.bodies.empty()) {
+        std::fprintf(stderr, "the config has no probes or bodies to measure\n");
+        return 1;
+    }
 
     std::vector<RunResult> runs;
     for (const std::string& v : values) {
@@ -172,6 +175,28 @@ int main(int argc, char** argv) {
                 q.err = pr.error.mean;
                 q.err_sem = pr.error.std_error();
                 q.ref = q.mean - q.err;
+            }
+            r.probes.push_back(q);
+        }
+        // Bodies: towed bodies report the drag coefficient (reference: the
+        // body's ref_cd=, e.g. a standard drag curve or an experiment), the
+        // others the mean vertical force (buoyancy) without a reference.
+        for (const sph::Body& b : solver.bodies()) {
+            ProbeResult q;
+            const sph::Vec3 F = b.mean_force();
+            if (b.spec.motion == sph::BodyMotion::PRESCRIBED && b.spec.velocity.length() > 0) {
+                const sph::Vec3 dir = b.spec.velocity.normalized();
+                const double U = b.spec.velocity.length();
+                q.name = "Cd:" + b.spec.name;
+                q.mean = -F.dot(dir) / (0.5 * p.target_density * U * U * sph::body_frontal_area(b.spec, dir));
+                if (b.spec.ref_cd > 0) {
+                    q.has_ref = true;
+                    q.ref = b.spec.ref_cd;
+                    q.err = q.mean - q.ref;
+                }
+            } else {
+                q.name = "Fy:" + b.spec.name;
+                q.mean = F.y;
             }
             r.probes.push_back(q);
         }

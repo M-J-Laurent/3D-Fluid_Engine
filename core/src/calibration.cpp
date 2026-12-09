@@ -274,7 +274,9 @@ std::string prepare_accuracy(SimParams& p) {
                 report += std::string("  ") + to_string(it) + fmt(": rms diffs %.3g", m.d1) + fmt(" / %.3g m", m.d2) +
                           (m.resolved ? fmt(", observed order %.2f", m.observed_order)
                                       : std::string(", unresolved (below roundoff or not shrinking): theory order")) +
-                          fmt(", error %.3g of L per flow time at cfl 0.4\n", m.relative_error);
+                          fmt(", error %.3g of L per flow time at cfl 0.4\n", m.relative_error) +
+                          "    config: error_time_coeff_" + to_string(it) + fmt(" = %.6g", m.model.coeff) +
+                          "  error_time_order_" + to_string(it) + fmt(" = %.4g\n", m.model.order);
             }
             p.error_model.time_calibrated = true;
         }

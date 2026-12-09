@@ -14,6 +14,7 @@
 //   velocity=vx,vy,vz   PRESCRIBED: towing velocity, reached smoothly over ramp=T s
 //   ramp=T              (default 0.5 s)
 //   density=RHO         FREE: body density in kg/m^3 (default 1000, neutral)
+//   ref_cd=CD           reference drag coefficient (sph_study reports the error against it)
 
 #include <string>
 #include <vector>
@@ -38,6 +39,7 @@ struct BodySpec {
     Vec3 velocity{};    // PRESCRIBED
     real ramp_time = 0.5;
     real density = 1000;  // FREE
+    real ref_cd = 0;      // PRESCRIBED: reference drag coefficient for sph_study (0 = none)
 };
 
 bool parse_body_spec(const std::string& text, BodySpec& out, std::string* err);
@@ -67,7 +69,14 @@ struct Body {
     Vec3 w{};             // angular velocity (world)
     Vec3 a{};             // centre acceleration (last step; ADAMI wall term)
     real mass = 0;
-    Mat3 inertia_body;    // body frame
+    Mat3 inertia_body;    // body frame, about the centre of mass
+    // Centre of mass, body frame, relative to x (0 unless set: a vehicle's trim
+    // weight moves it). FREE dynamics run on the CoM; x follows.
+    Vec3 com_local{};
+    Vec3 x_com{}, v_com{};
+    bool mass_set = false;
+    // External load (world): thrusters etc. Force at the CoM, torque about it.
+    Vec3 external_force{}, external_torque{};
     size_t first = 0, count = 0;  // range in the solver's boundary arrays
     std::vector<Vec3> local;      // particle offsets, body frame
     // Fluid force on the body from the last evaluation [N], split by origin,

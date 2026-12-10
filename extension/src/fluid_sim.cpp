@@ -89,6 +89,12 @@ void FluidSim::build_solver() {
     solver_->generate_water();
     driver_ = std::make_unique<sph::RealtimeDriver>(*solver_);
     Engine::get_singleton()->set_physics_ticks_per_second(params_.physics_hz);
+    // One physics tick per rendered frame at most. When a tick costs more than
+    // its 1/physics_hz, Godot otherwise runs up to 8 ticks per frame to catch up,
+    // each frame gets slower still, and the view collapses to ~8 fps. With the
+    // cap the sim runs in slow motion (HUD "speed x") and rendering stays smooth.
+    // The physics itself is unaffected: every tick still advances exactly 1/hz.
+    Engine::get_singleton()->set_max_physics_steps_per_frame(1);
     stats_ = solver_->compute_stats();
     last_selected_ = -1;
     if (debug_) {

@@ -7,6 +7,11 @@ const COLOR_NAMES = ["none", "speed", "pressure", "density", "surface"]  # Fluid
 @onready var fluid: FluidSim = %FluidSim
 @onready var viewer = %Viewer
 
+# Real-time factor: simulated seconds per wall-clock second (1 = real time).
+var _speed := 1.0
+var _last_sim := -1.0
+var _last_wall := 0.0
+
 
 func _process(_delta):
 	var s: Dictionary = fluid.get_stats()
@@ -15,7 +20,12 @@ func _process(_delta):
 		return
 	var lines := PackedStringArray()
 	lines.append("FPS %d   %s" % [Engine.get_frames_per_second(), "PAUSED" if s.paused else "running"])
-	lines.append("t = %.2f s   substeps %d   %.2f ms/substep" % [s.sim_time, s.substeps, s.step_ms])
+	var wall := Time.get_ticks_msec() / 1000.0
+	if _last_sim >= 0.0 and wall > _last_wall and not s.paused:
+		_speed = lerp(_speed, (s.sim_time - _last_sim) / (wall - _last_wall), 0.05)
+	_last_sim = s.sim_time
+	_last_wall = wall
+	lines.append("t = %.2f s   speed x%.2f   substeps %d   %.2f ms/substep" % [s.sim_time, _speed, s.substeps, s.step_ms])
 	lines.append("particles %d  (+%d wall)   neighbors %.1f" % [s.particles, s.wall_particles, s.avg_neighbors])
 	lines.append("density avg %.1f kg/m³   pressure avg %.0f / max %.0f Pa" % [s.avg_density, s.avg_pressure, s.max_pressure])
 	lines.append("max speed %.2f m/s   escaped %d   wall guard %d" % [s.max_speed, s.above_domain, s.wall_contacts])

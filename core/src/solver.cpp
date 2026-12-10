@@ -662,8 +662,8 @@ void Solver::evaluate() {
     add_body_acceleration();
     attract_repulse_particles();
     add_wall_repulsion();
-    compute_xsph();  // before the density rate: continuity follows the drift v + XSPH + shifting
     if (params_.density_mode == DensityMode::CONTINUITY) compute_density_rates();
+    compute_xsph();
     if (!bodies_.empty()) collect_body_forces();
 }
 
@@ -1343,17 +1343,19 @@ void Solver::compute_density_rates() {
     const real c = params_.speed_of_sound;
     const real delta_c = params_.delta_sph * c;  // diffusion coefficient = delta * hs_ij * c
     const real hydro = params_.target_density * params_.gravConstant / (c * c);
-    // Particles drift with v + X, X = XSPH smoothing + shifting (compute_xsph,
-    // which every integrator calls before this). Fixed-mass particles' density
-    // must follow THAT motion's divergence, or continuity density and particle
-    // spacing drift apart: an ALE du.grad(rho) term made a still column sink
-    // 0.27 m, and leaving XSPH out (eps 0.3) let violent flows compress the
-    // tank with rho ~ rho0 until it collapsed (2026-12-09).
-    const bool drift = xsph_velocity_correction.size() == static_cast<size_t>(n);
-    auto transport = [&](int k) { return drift ? velocities[k] + xsph_velocity_correction[k] : velocities[k]; };
+    // With shifting, particles move with v + du, and fixed-mass particles'
+    // density must follow THAT motion's divergence, or continuity density and
+    // particle spacing drift apart (measured: a still column sank 0.27 m with an
+    // ALE du.grad(rho) term, which assumes mass flux).
+    // XSPH is deliberately NOT included, although particles drift with it too:
+    // tried 2026-12-09, it made a dropped ball of water blow up on impact
+    // (density collapsing within a substep, growing exponentially); the old
+    // form survived the same drop. It weakens the pressure response to
+    // particle-scale compression. Wall trapping is handled by wall_repulsion.
+    const bool shifting = params_.particle_shifting > 0 && shifting_velocity_.size() == static_cast<size_t>(n);
+    auto transport = [&](int k) { return shifting ? velocities[k] + shifting_velocity_[k] : velocities[k]; };
 
     auto grad_w = [](const KernelSet& k, const Vec3& xij, real r) { return r > 0 ? xij * (k.spiky_grad(r) / r) : Vec3{}; };
-
 #pragma omp parallel for schedule(dynamic, 64)  // multirate: active particles cluster in index ranges
     for (int i = 0; i < n; ++i) {
         if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
@@ -1370,7 +1372,10 @@ void Solver::compute_density_rates() {
                 const real hs = 0.5 * K(i, j).h;  // smoothing length = half the pair's support
                 const real rho_h = -hydro * (positions[j].y - xi.y);
                 const real drho = densities[j] - densities[i] - rho_h;
-                // psi_ij . grad_i W with x_ji = -x_ij
+                // psi_ij . grad_i W with x_ji = -x_ij. (Antuono's renormalized-gradient
+                // form was tried 2026-12-09: it made the long-run volume drift under
+                // the interact tool worse, 18% vs 4.6%. Diffusing smooth gradients
+                // keeps the density field consistent; it is not the drift source.)
                 diffusion += hs * (masses[j] / std::max(densities[j], density_floor)) * 2 * drho * (-xij).dot(gw) /
                              (r * r + 0.01 * hs * hs);
             }

@@ -232,6 +232,19 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
     }
     {
         ErrorSource e;
+        e.name = "volume drift (violent flows)";
+        e.knob = "density_mode";
+        const bool cont = p.density_mode == DensityMode::CONTINUITY;
+        e.setting = cont ? "CONTINUITY: density is accumulated, not tied to particle spacing"
+                         : "SUMMATION: density is computed from spacing, cannot drift";
+        e.estimate = -1;
+        e.basis = ErrorBasis::UNQUANTIFIED;
+        e.note = cont ? "measured (interact tool, 60 s stirring): +4.4% at dial 27, +2.5% at 26.5 (shrinks ~linearly with spacing)"
+                      : "pressure noise ~1-2 kPa instead";
+        b.sources.push_back(e);
+    }
+    {
+        ErrorSource e;
         e.name = "wall penetration guard";
         e.knob = "wall_repulsion";
         e.setting = p.wall_repulsion ? "on (acts only closer than 0.3 spacing to the container walls)"

@@ -45,7 +45,17 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
     real L = std::min(p.fluid_dim.y, p.boundary_dim.y);
     if (!(L > 0)) L = p.boundary_dim.y > 0 ? p.boundary_dim.y : 10 * spec.particle_spacing;
     real U = p.characteristic_speed;
-    if (!(U > 0)) U = p.gravConstant > 0 ? std::sqrt(2 * p.gravConstant * L) : 0.5 * p.velocity_limit;
+    if (!(U > 0)) {
+        U = p.gravConstant > 0 ? std::sqrt(2 * p.gravConstant * L) : 0.5 * p.velocity_limit;
+        // Interactive (Godot): the interact tool is a forcing too. Accelerating
+        // across its radius it reaches sqrt(2 a R); with c sized for gravity alone
+        // it drove Mach ~0.3 flows that punched into the walls, got trapped there
+        // and blew up after ~35 s of stirring (2026-12-09).
+        if (p.interactive && p.interact_force > 0) {
+            const real R = p.interact_radius_mult * spec.smoothing_radius;
+            U = std::max(U, std::min(std::sqrt(2 * p.interact_force * R), p.velocity_limit));
+        }
+    }
     b.length_scale = L;
     b.speed_scale = U;
     const real s = spec.particle_spacing, h = spec.smoothing_radius;
@@ -218,6 +228,19 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
         e.basis = ErrorBasis::UNQUANTIFIED;
         e.note = adami ? "measured: removes the +11-16% still-water bias and ~90% of the energy injection of MIRROR"
                        : "measured: +11-16% in still water, ~17% high in channels <= 5 particles wide";
+        b.sources.push_back(e);
+    }
+    {
+        ErrorSource e;
+        e.name = "wall penetration guard";
+        e.knob = "wall_repulsion";
+        e.setting = p.wall_repulsion ? "on (acts only closer than 0.3 spacing to the container walls)"
+                                     : "off (splashes can lodge inside the wall layers)";
+        e.estimate = -1;
+        e.basis = ErrorBasis::UNQUANTIFIED;
+        e.note = p.wall_repulsion
+                     ? "zero in still water and calm flow (0 contacts); dam-break surge: <= 2 particles; count = wall_contacts"
+                     : "measured: violent interaction trapped particles in the walls and blew up after ~35 s";
         b.sources.push_back(e);
     }
 

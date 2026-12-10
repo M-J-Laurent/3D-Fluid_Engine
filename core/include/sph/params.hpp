@@ -206,6 +206,16 @@ struct SimParams {
     // speed water reaches falling its own depth. Set it for driven flows
     // (e.g. a submarine at 3 m/s).
     real characteristic_speed = 0;
+    // Set by FluidSim (Godot): the user can drive the flow with the interact
+    // tool, so auto U also covers the speed it reaches, sqrt(2 interact_force R)
+    // with R = interact_radius_mult * h. Otherwise c is sized for gravity alone
+    // and the tool drives Mach ~0.3 flows that punch into the walls.
+    bool interactive = false;
+    // Short-range repulsion from the container walls (Monaghan 1994 style), a
+    // guard against penetration: zero for any particle at least 0.3 of its own
+    // spacing from the wall surface (its rest layer sits at 0.5), so still water
+    // and the calibrations are untouched. Smooth and position-only (conservative).
+    bool wall_repulsion = true;
     ErrorModelParams error_model;
 
     // --- Adaptive particle resolution (Adams et al. 2007; Vacondio et al. 2013/2016) ---

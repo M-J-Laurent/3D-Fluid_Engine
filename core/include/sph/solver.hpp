@@ -208,6 +208,9 @@ public:
     // Safety-net activity (non-smooth corrections outside the integrator).
     // Healthy runs keep these at 0.
     int last_clamp_hits = 0, last_backstop_hits = 0;
+    // Particles the wall-repulsion guard acted on in the last evaluation (0 in
+    // calm flow; > 0 means splashes reached into the wall's half-spacing).
+    int last_wall_contacts = 0;
     long long total_clamp_hits = 0, total_backstop_hits = 0;
 
     real avDens = 0;
@@ -232,6 +235,8 @@ public:
     void add_surface_tension_acceleration();
     void add_body_acceleration();     // gravity
     void attract_repulse_particles();  // interaction force field (adds acceleration)
+    Vec3 interaction_acceleration(int i) const;  // that field at fluid particle i (a body force)
+    void add_wall_repulsion();  // penetration guard at the container walls (params.wall_repulsion)
     void compute_density_rates();     // continuity + delta-SPH
     void compute_kernel_correction();  // L_i matrices (Bonet & Lok); identity when off
     // Per-particle correction matrix from the last evaluate() (identity = none).

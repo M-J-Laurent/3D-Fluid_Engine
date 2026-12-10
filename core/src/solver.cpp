@@ -661,8 +661,9 @@ void Solver::evaluate() {
     add_surface_tension_acceleration();
     add_body_acceleration();
     attract_repulse_particles();
+    add_wall_repulsion();
+    compute_xsph();  // before the density rate: continuity follows the drift v + XSPH + shifting
     if (params_.density_mode == DensityMode::CONTINUITY) compute_density_rates();
-    compute_xsph();
     if (!bodies_.empty()) collect_body_forces();
 }
 
@@ -915,11 +916,16 @@ void Solver::compute_wall_pressures() {
     const auto& off = wall_fluid_neighbors.neighbor_offsets;
     const Vec3 g{0, -params_.gravConstant, 0};
     const bool clamp = params_.density_mode == DensityMode::SUMMATION;
+    // Every body force on the fluid belongs in the hydrostatic term, not only
+    // gravity: the interact field reaches ~8 g, and with g alone the walls held
+    // back only gravity's share, so pushed fluid sank into the wall layers and
+    // stayed there (74% of the tank after 40 s of interaction).
+    const bool field = interact_.active;
     const int nbi = static_cast<int>(nb);
 #pragma omp parallel for schedule(dynamic, 64)
     for (int b = 0; b < nbi; ++b) {
         if (wmask && !(*wmask)[b]) continue;
-        real sw = 0, sp = 0;
+        real sw = 0, sp = 0, sf = 0;
         Vec3 srx{};
         const Vec3 xb = boundary_positions[b];
         for (int k = off[b]; k < off[b + 1]; ++k) {
@@ -928,10 +934,11 @@ void Solver::compute_wall_pressures() {
             sw += w;
             sp += pressures[f] * w;
             srx += (xb - positions[f]) * (densities[f] * w);
+            if (field) sf += interaction_acceleration(f).dot(xb - positions[f]) * (densities[f] * w);
         }
         // Moving body particles: (g - a_b) instead of g (Adami 2012).
         const Vec3 gb = boundary_accels_.empty() ? g : g - boundary_accels_[b];
-        real p = sw > 0 ? (sp + gb.dot(srx)) / sw : 0;
+        real p = sw > 0 ? (sp + gb.dot(srx) + sf) / sw : 0;
         if (clamp) p = std::max(p, real(0));
         boundary_pressures[b] = p;
         boundary_densities[b] = density_from_pressure(p);
@@ -1318,6 +1325,14 @@ void Solver::compute_density_rates() {
     // flatten the natural top-to-bottom density stratification and drive a
     // spurious flow in still water. h here is the smoothing length (half the
     // kernel support), matching the usual definition of delta.
+    // The velocity term uses the UNcorrected gradient (no Bonet-Lok L): then
+    // sum_j m_j (v_i - v_j) . grad W_ij is exactly d/dt of the summation density
+    // sum_j m_j W_ij (Spiky kernel, walls included), so continuity density stays
+    // tied to the particle spacing. With L it is not a time derivative of
+    // anything, and the error has no restoring force: under the interact tool
+    // the tank compressed to ~2x geometric density while rho stayed ~rho0, and
+    // 74% of the particles sank into the wall layers (2026-12-09). The pressure
+    // force keeps L (that is where it buys the 5.8% -> 0.7% gradient accuracy).
     const int n = num_of_particles();
     const auto& idx = neighbors.neighbor_indices;
     const auto& off = neighbors.neighbor_offsets;
@@ -1328,8 +1343,14 @@ void Solver::compute_density_rates() {
     const real c = params_.speed_of_sound;
     const real delta_c = params_.delta_sph * c;  // diffusion coefficient = delta * hs_ij * c
     const real hydro = params_.target_density * params_.gravConstant / (c * c);
-    const bool corrected = params_.kernel_correction && kernel_correction_.size() == static_cast<size_t>(n);
-    const bool shifting = params_.particle_shifting > 0 && shifting_velocity_.size() == static_cast<size_t>(n);
+    // Particles drift with v + X, X = XSPH smoothing + shifting (compute_xsph,
+    // which every integrator calls before this). Fixed-mass particles' density
+    // must follow THAT motion's divergence, or continuity density and particle
+    // spacing drift apart: an ALE du.grad(rho) term made a still column sink
+    // 0.27 m, and leaving XSPH out (eps 0.3) let violent flows compress the
+    // tank with rho ~ rho0 until it collapsed (2026-12-09).
+    const bool drift = xsph_velocity_correction.size() == static_cast<size_t>(n);
+    auto transport = [&](int k) { return drift ? velocities[k] + xsph_velocity_correction[k] : velocities[k]; };
 
     auto grad_w = [](const KernelSet& k, const Vec3& xij, real r) { return r > 0 ? xij * (k.spiky_grad(r) / r) : Vec3{}; };
 
@@ -1337,20 +1358,14 @@ void Solver::compute_density_rates() {
     for (int i = 0; i < n; ++i) {
         if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         const Vec3 xi = positions[i];
-        // With shifting, particles move with v + du, and fixed-mass particles'
-        // density must follow THAT motion's divergence, or continuity density
-        // and particle spacing drift apart (measured: a still column sank
-        // 0.27 m with an ALE du.grad(rho) term, which assumes mass flux).
-        const Vec3 vi = velocities[i] + (shifting ? shifting_velocity_[i] : Vec3{});
+        const Vec3 vi = transport(i);
         real d = 0, diffusion = 0;
         for (int k = off[i]; k < off[i + 1]; ++k) {
             const int j = idx[k];
             const Vec3 xij = xi - positions[j];
             const real r = xij.length();
             const Vec3 gw = grad_w(K(i, j), xij, r);
-            const Vec3 gwc = corrected ? (kernel_correction_[i] + kernel_correction_[j]) * 0.5 * gw : gw;
-            const Vec3 vj = shifting ? velocities[j] + shifting_velocity_[j] : velocities[j];
-            d += masses[j] * (vi - vj).dot(gwc);
+            d += masses[j] * (vi - transport(j)).dot(gw);
             if (delta_c > 0) {
                 const real hs = 0.5 * K(i, j).h;  // smoothing length = half the pair's support
                 const real rho_h = -hydro * (positions[j].y - xi.y);
@@ -1365,7 +1380,7 @@ void Solver::compute_density_rates() {
                 const int b = bidx[k];
                 const Vec3 xib = xi - boundary_positions[b];
                 const Vec3 gwb = grad_w(KW(i, b), xib, xib.length());
-                d += boundary_masses[b] * (vi - boundary_velocities_[b]).dot(corrected ? kernel_correction_[i] * gwb : gwb);
+                d += boundary_masses[b] * (vi - boundary_velocities_[b]).dot(gwb);
             }
         density_rates[i] = d + delta_c * diffusion;
     }
@@ -1524,27 +1539,73 @@ void Solver::clamp_velocities() {
     }
 }
 
+// The interaction field's acceleration on fluid particle i (zero when inactive).
+// It is a body force like gravity, so the ADAMI wall pressure must include it.
+Vec3 Solver::interaction_acceleration(int i) const {
+    if (!interact_.active) return {};
+    const real radius = spec_.smoothing_radius * params_.interact_radius_mult;
+    const Vec3 diff = interact_.target - positions[i];
+    const real d_sq = diff.length_squared();
+    if (d_sq >= radius * radius || d_sq < 1e-8) return {};
+    const real d = std::sqrt(d_sq);
+    const real t = d / radius;
+    real falloff = t < 0.7 ? 1.0 : 1.0 - smoothstep(0.7, 1.0, t);  // sharp plateau
+    if (interact_.attract)
+        falloff *= std::clamp(2.0 - densities[i] / params_.target_density, 0.0, 1.0);  // weaker when dense
+    const real force_magnitude = interact_.attract ? params_.interact_force : -params_.interact_force;
+    return diff / d * (force_magnitude * falloff);
+}
+
+// Penetration guard. ADAMI walls behave like more fluid: they keep water out
+// only through the density rise of an approaching particle. A fast splash
+// (interact tool, Mach ~0.2) could push a particle past the wall surface, the
+// density diffused back to normal, and it then sat inside the wall layers as if
+// in fluid, forever; enough of them made the tank collapse and blow up
+// (2026-12-09). This force only acts closer than d0 = 0.3 s_i to the wall
+// surface (the rest layer is at 0.5 s_i): a = K (1 - d/d0)^2, whose potential
+// K d0 / 3 = v_lim^2 / 2 stops a particle at the velocity limit before d = 0.
+void Solver::add_wall_repulsion() {
+    last_wall_contacts = 0;
+    if (!params_.wall_repulsion || boundary_positions.empty()) return;
+    const int n = num_of_particles();
+    const Vec3 lo = params_.boundary_pos - params_.boundary_dim * 0.5;
+    const Vec3 hi = params_.boundary_pos + params_.boundary_dim * 0.5;
+    const real s0 = spec_.particle_spacing;
+    const real vlim = params_.velocity_limit;
+    int contacts = 0;
+#pragma omp parallel for schedule(dynamic, 64) reduction(+ : contacts)
+    for (int i = 0; i < n; ++i) {
+        if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
+        const real si = s0 / static_cast<real>(1 << levels[i]);
+        const real d0 = 0.3 * si;
+        const real K = 1.5 * vlim * vlim / d0;
+        const Vec3 x = positions[i];
+        Vec3 a{};
+        auto push = [&](real d, int axis, real sign) {  // d = distance inside from the wall surface
+            if (d >= d0) return;
+            const real q = 1 - std::max(d, real(0)) / d0;
+            a[axis] += sign * K * q * q;
+        };
+        push(x.x - lo.x, 0, +1);
+        push(hi.x - x.x, 0, -1);
+        push(x.y - lo.y, 1, +1);  // floor; no ceiling
+        push(x.z - lo.z, 2, +1);
+        push(hi.z - x.z, 2, -1);
+        if (a.length_squared() > 0) {
+            accelerations[i] += a;
+            ++contacts;
+        }
+    }
+    last_wall_contacts = contacts;
+}
+
 void Solver::attract_repulse_particles() {
     if (!interact_.active) return;
     const int n = num_of_particles();
-    const Vec3 target = interact_.target;
-    const real radius = spec_.smoothing_radius * params_.interact_radius_mult;
-    const real radius_sq = radius * radius;
-    const real force_magnitude = interact_.attract ? params_.interact_force : -params_.interact_force;
-    const bool is_attract = interact_.attract;
-    const real rho0 = params_.target_density;
-
 #pragma omp parallel for schedule(dynamic, 64)  // multirate: active particles cluster in index ranges
     for (int i = 0; i < n; ++i) {
         if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
-        const Vec3 diff = target - positions[i];
-        const real d_sq = diff.length_squared();
-        if (d_sq >= radius_sq || d_sq < 1e-8) continue;
-        const real d = std::sqrt(d_sq);
-        const real t = d / radius;
-        real falloff = t < 0.7 ? 1.0 : 1.0 - smoothstep(0.7, 1.0, t);  // sharp plateau
-        if (is_attract) falloff *= std::clamp(2.0 - densities[i] / rho0, 0.0, 1.0);  // weaker when dense
-        accelerations[i] += diff / d * (force_magnitude * falloff);
+        accelerations[i] += interaction_acceleration(i);
     }
 }
 

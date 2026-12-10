@@ -726,9 +726,16 @@ void test_wall_backstop_idle() {
     Solver s(p);
     s.generate_water();
     RealtimeDriver d(s);
-    for (int f = 0; f < 60; ++f) d.tick(1.0 / 60);  // 1 s of a dam break: the surge hits the far wall
-    std::printf("  backstop hits %lld, velocity clamp hits %lld over 1 s\n", s.total_backstop_hits,
-                s.total_clamp_hits);
+    int still_contacts = 0, max_contacts = 0;
+    s.evaluate();
+    still_contacts = s.last_wall_contacts;  // still water at t = 0: the wall guard must be idle
+    for (int f = 0; f < 60; ++f) {  // 1 s of a dam break: the surge hits the far wall
+        d.tick(1.0 / 60);
+        max_contacts = std::max(max_contacts, s.last_wall_contacts);
+    }
+    std::printf("  backstop hits %lld, velocity clamp hits %lld over 1 s; wall guard: %d at rest, max %d in the surge\n",
+                s.total_backstop_hits, s.total_clamp_hits, still_contacts, max_contacts);
+    CHECK(still_contacts == 0);
     CHECK(s.total_backstop_hits == 0);
     CHECK(s.total_clamp_hits == 0);
 }

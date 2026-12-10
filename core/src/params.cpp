@@ -207,6 +207,8 @@ const std::map<std::string, Setter>& setters() {
         {"coarsen_activity", real_field(&SimParams::coarsen_activity)},
         {"balance_fraction", real_field(&SimParams::balance_fraction)},
         {"characteristic_speed", real_field(&SimParams::characteristic_speed)},
+        {"interactive", bool_field(&SimParams::interactive)},
+        {"wall_repulsion", bool_field(&SimParams::wall_repulsion)},
         {"error_spatial_coeff", model_field(&ErrorModelParams::spatial_coeff)},
         {"error_spatial_order", model_field(&ErrorModelParams::spatial_order)},
         {"error_time_coeff_SYMPLECTIC_EULER", [](SimParams& p, const std::string& v) { return parse_real(v, p.error_model.time[0].coeff); }},
@@ -399,6 +401,8 @@ std::string dump_params(const SimParams& p) {
       << "time_calibration_horizon = " << fmt_real(p.time_calibration_horizon) << "\n"
       << "balance_fraction = " << fmt_real(p.balance_fraction) << "\n"
       << "characteristic_speed = " << fmt_real(p.characteristic_speed) << "\n"
+      << "interactive = " << (p.interactive ? "true" : "false") << "\n"
+      << "wall_repulsion = " << (p.wall_repulsion ? "true" : "false") << "\n"
       << "error_spatial_coeff = " << fmt_real(p.error_model.spatial_coeff) << "\n"
       << "error_spatial_order = " << fmt_real(p.error_model.spatial_order) << "\n"
       << "error_time_coeff_SYMPLECTIC_EULER = " << fmt_real(p.error_model.time[0].coeff) << "\n"

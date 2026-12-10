@@ -2,7 +2,7 @@ extends Label
 ## Live stats for the C++ FluidSim (SI units), model-error indicators, probes,
 ## and the selected particle.
 
-const COLOR_NAMES = ["none", "speed", "pressure", "density"]
+const COLOR_NAMES = ["none", "speed", "pressure", "density", "surface"]  # FluidSim.ColorMode order
 
 @onready var fluid: FluidSim = %FluidSim
 @onready var viewer = %Viewer
@@ -18,7 +18,7 @@ func _process(_delta):
 	lines.append("t = %.2f s   substeps %d   %.2f ms/substep" % [s.sim_time, s.substeps, s.step_ms])
 	lines.append("particles %d  (+%d wall)   neighbors %.1f" % [s.particles, s.wall_particles, s.avg_neighbors])
 	lines.append("density avg %.1f kg/m³   pressure avg %.0f / max %.0f Pa" % [s.avg_density, s.avg_pressure, s.max_pressure])
-	lines.append("max speed %.2f m/s   escaped %d" % [s.max_speed, s.above_domain])
+	lines.append("max speed %.2f m/s   escaped %d   wall guard %d" % [s.max_speed, s.above_domain, s.wall_contacts])
 	# Model-error indicators: compression ~ Mach^2; CFL ratio > 1 = step too large.
 	# (GDScript's % operator has no %g and no %% escape, so the percent sign is passed as %s.)
 	lines.append("compression %.2f%s   Mach %.3f   CFL %.2f%s   energy %.0f J" % [

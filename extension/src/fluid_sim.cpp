@@ -76,6 +76,7 @@ void FluidSim::build_solver() {
         }
     }
     params_.debug = params_.debug || debug_;
+    params_.interactive = true;  // the interact tool drives the flow: auto c covers its speed
     // Measure this machine/scene and plan the knobs for balance_mode
     // (TARGET_FPS picks the finest resolution that keeps up in real time).
     prepare_report_ = String(sph::prepare_accuracy(params_).c_str());
@@ -629,6 +630,7 @@ Dictionary FluidSim::get_stats() const {
     d["max_speed"] = stats_.max_speed;
     d["avg_neighbors"] = stats_.avg_neighbors;
     d["above_domain"] = stats_.above_domain;
+    d["wall_contacts"] = solver_->last_wall_contacts;  // penetration guard activity (0 in calm flow)
     d["non_finite"] = stats_.non_finite;
     d["max_compression"] = stats_.max_compression;
     d["mach_number"] = stats_.mach_number;

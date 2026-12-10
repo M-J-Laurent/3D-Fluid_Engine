@@ -55,6 +55,9 @@ target_link_libraries(sph_study PRIVATE sph_core)
 add_executable(sph_vehicle apps/sph_vehicle.cpp)
 target_link_libraries(sph_vehicle PRIVATE sph_core)
 
+add_executable(sph_replay apps/sph_replay.cpp)
+target_link_libraries(sph_replay PRIVATE sph_core)
+
 if(SPH_BUILD_TESTS)
   add_executable(sph_tests tests/test_main.cpp)
   target_link_libraries(sph_tests PRIVATE sph_core)

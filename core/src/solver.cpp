@@ -2075,6 +2075,27 @@ ProbeSample Solver::sample_probe(const ProbeSpec& spec) const {
     return s;
 }
 
+real Solver::kernel_density(int i) const {
+    const int n = num_of_particles();
+    if (i < 0 || i >= n) return 0;
+    real s = masses[i] * K(i, i).poly6(0);
+    const auto& off = neighbors.neighbor_offsets;
+    const auto& idx = neighbors.neighbor_indices;
+    if (off.size() == static_cast<size_t>(n) + 1)
+        for (int k = off[i]; k < off[i + 1]; ++k) {
+            const int j = idx[k];
+            s += masses[j] * K(i, j).poly6(distance(positions[i], positions[j]));
+        }
+    const auto& boff = boundary_neighbors.neighbor_offsets;
+    const auto& bidx = boundary_neighbors.neighbor_indices;
+    if (boff.size() == static_cast<size_t>(n) + 1)
+        for (int k = boff[i]; k < boff[i + 1]; ++k) {
+            const int b = bidx[k];
+            s += boundary_masses[b] * KW(i, b).poly6(distance(positions[i], boundary_positions[b]));
+        }
+    return s;
+}
+
 void Solver::sample_due_probes() {
     for (Probe& pr : probes.all()) {
         if (time + 1e-12 < pr.next_sample_time) continue;

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <filesystem>
 #include <string>
 
 #include <godot_cpp/classes/base_material3d.hpp>
@@ -44,7 +46,7 @@ const Color kNeighbor(1.0f, 0.9f, 0.1f);
 }  // namespace
 
 FluidSim::FluidSim() = default;
-FluidSim::~FluidSim() = default;
+FluidSim::~FluidSim() { log_line("end " + std::to_string(tick_)); }
 
 // ---------------------------------------------------------------------------
 // Setup
@@ -97,6 +99,7 @@ void FluidSim::build_solver() {
     Engine::get_singleton()->set_max_physics_steps_per_frame(1);
     stats_ = solver_->compute_stats();
     last_selected_ = -1;
+    open_log();
     if (debug_) {
         UtilityFunctions::print("FluidSim: ", solver_->num_of_particles(), " particles, ",
                                 static_cast<int64_t>(solver_->boundary_positions.size()), " wall particles, config ",
@@ -246,6 +249,8 @@ void FluidSim::draw_walls() {
 void FluidSim::_physics_process(double delta) {
     if (!driver_) return;
     last_substeps_ = driver_->tick(delta);
+    ++tick_;
+    if (log_ && tick_ % 600 == 0) log_line("tick " + std::to_string(tick_));
     if (last_substeps_ > 0) stats_ = solver_->compute_stats();
 
     const int sel = solver_->interaction().selectedParticleIDX;
@@ -376,17 +381,67 @@ void FluidSim::queue_interaction(const Dictionary& d) {
     it.ray_dir = to_sph(to_sim.basis.xform(dir).normalized());
     it.attract = static_cast<bool>(d.get("attract", true));
     solver_->queue_interaction(it);
+    if (log_) {
+        char buf[256];
+        std::snprintf(buf, sizeof buf, "cmd %lld %d %.9g %.9g %.9g %.9g %.9g %.9g %d", static_cast<long long>(tick_), type,
+                      it.ray_origin.x, it.ray_origin.y, it.ray_origin.z, it.ray_dir.x, it.ray_dir.y, it.ray_dir.z,
+                      it.attract ? 1 : 0);
+        log_line(buf);
+    }
 }
 
-void FluidSim::pause() { if (driver_) driver_->pause(); }
-void FluidSim::resume() { if (driver_) driver_->resume(); }
-void FluidSim::toggle_pause() { if (driver_) driver_->toggle_pause(); }
-void FluidSim::step(int count) { if (driver_) driver_->step(count); }
+void FluidSim::pause() { if (driver_) { driver_->pause(); log_line("pause " + std::to_string(tick_)); } }
+void FluidSim::resume() { if (driver_) { driver_->resume(); log_line("resume " + std::to_string(tick_)); } }
+void FluidSim::toggle_pause() {
+    if (!driver_) return;
+    driver_->toggle_pause();
+    log_line((is_paused() ? "pause " : "resume ") + std::to_string(tick_));
+}
+void FluidSim::step(int count) {
+    if (!driver_) return;
+    driver_->step(count);
+    log_line("step " + std::to_string(tick_) + " " + std::to_string(count));
+}
+
+// Session log for exact replay. Relative paths resolve against the Godot
+// project folder, like config_file ("../runs/x.txt" lands in the repo's runs/).
+void FluidSim::open_log() {
+    log_.reset();
+    tick_ = 0;
+    if (interaction_log_.is_empty()) return;
+    String path = interaction_log_;
+    if (path.begins_with("res://") || path.begins_with("user://")) {
+        path = ProjectSettings::get_singleton()->globalize_path(path);
+    } else if (path.is_relative_path()) {
+        path = ProjectSettings::get_singleton()->globalize_path("res://").path_join(path).simplify_path();
+    }
+    const std::string p = to_std(path);
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(p).parent_path(), ec);
+    std::ofstream(p + ".cfg") << sph::dump_params(params_);  // resolved parameters
+    log_ = std::make_unique<std::ofstream>(p);
+    if (!*log_) {
+        UtilityFunctions::push_warning("FluidSim: cannot write interaction log ", path);
+        log_.reset();
+        return;
+    }
+    *log_ << "# FluidSim session log. Lines: cmd TICK TYPE ox oy oz dx dy dz attract | pause/resume TICK | "
+             "step TICK N | reset TICK | tick TICK (heartbeat). Commands apply before tick TICK+1.\n";
+    log_->flush();
+    UtilityFunctions::print("FluidSim: recording session to ", path);
+}
+
+void FluidSim::log_line(const std::string& line) {
+    if (!log_) return;
+    *log_ << line << "\n";
+    log_->flush();  // a killed Godot still leaves a complete log
+}
 bool FluidSim::is_paused() const {
     return driver_ && driver_->play_state == sph::RealtimeDriver::PlayState::PAUSED;
 }
 
 void FluidSim::reset() {
+    log_line("reset " + std::to_string(tick_));
     const bool was_paused = is_paused();
     // Keep runtime overrides from set_param(): rebuild from params_ directly.
     const sph::SimParams keep = params_;
@@ -681,6 +736,9 @@ void FluidSim::_bind_methods() {
                  "get_enable_interpolation");
     ADD_PROPERTY(PropertyInfo(Variant::BOOL, "show_walls"), "set_show_walls", "get_show_walls");
     ADD_PROPERTY(PropertyInfo(Variant::BOOL, "debug"), "set_debug", "get_debug");
+    ClassDB::bind_method(D_METHOD("set_interaction_log", "path"), &FluidSim::set_interaction_log);
+    ClassDB::bind_method(D_METHOD("get_interaction_log"), &FluidSim::get_interaction_log);
+    ADD_PROPERTY(PropertyInfo(Variant::STRING, "interaction_log"), "set_interaction_log", "get_interaction_log");
 
     ClassDB::bind_method(D_METHOD("queue_interaction", "interaction"), &FluidSim::queue_interaction);
     ClassDB::bind_method(D_METHOD("pause"), &FluidSim::pause);

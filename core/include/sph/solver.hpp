@@ -211,6 +211,11 @@ public:
     // Particles the wall-repulsion guard acted on in the last evaluation (0 in
     // calm flow; > 0 means splashes reached into the wall's half-spacing).
     int last_wall_contacts = 0;
+    // Diagnostics: kernel-sum (geometric) density of fluid particle i from the
+    // last evaluation's neighbour lists (walls included), and the smooth
+    // near-free-surface weight (1 within one support of the surface, 0 deep).
+    real kernel_density(int i) const;
+    const std::vector<real>& near_surface() const { return near_surface_; }
     long long total_clamp_hits = 0, total_backstop_hits = 0;
 
     real avDens = 0;

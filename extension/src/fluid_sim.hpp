@@ -16,6 +16,7 @@
 // API (particles, probes) is in sim metres (local space): use to_local() /
 // to_global() to convert.
 
+#include <fstream>
 #include <memory>
 
 #include <vector>
@@ -73,6 +74,8 @@ public:
     bool get_show_walls() const { return show_walls_; }
     void set_debug(bool on) { debug_ = on; }
     bool get_debug() const { return debug_; }
+    void set_interaction_log(const String& path) { interaction_log_ = path; }
+    String get_interaction_log() const { return interaction_log_; }
 
     // --- Control ---
     void queue_interaction(const Dictionary& interaction);
@@ -138,7 +141,16 @@ private:
     bool show_walls_ = true;
     bool debug_ = false;
 
-    sph::SimParams params_;                     // config file + runtime probes (used by reset)
+    // Session recording for exact headless replay (bug reports): every
+    // interaction command, pause/step/reset, keyed by the physics tick it was
+    // issued before. Empty path = off. The resolved parameters go to <path>.cfg.
+    String interaction_log_;
+    std::unique_ptr<std::ofstream> log_;
+    int64_t tick_ = 0;  // _physics_process calls since the session started (paused ones too)
+    void open_log();
+    void log_line(const std::string& line);
+
+    sph::SimParams params_;                    // config file + runtime probes (used by reset)
     std::vector<sph::ProbeSpec> runtime_probes_;  // added from scripts; survive config reloads
     String prepare_report_;                       // machine benchmark, time calibration, plan
     std::unique_ptr<sph::Solver> solver_;

@@ -36,6 +36,7 @@ shadow_enabled = true
 [node name="FluidSim" type="FluidSim" parent="."]
 unique_name_in_owner = true
 config_file = "../configs/default.cfg"
+interaction_log = "../runs/interaction_log.txt"
 
 [node name="Probes" type="Node3D" parent="FluidSim"]
 

@@ -127,7 +127,7 @@ int main(int argc, char** argv) {
 
     std::ofstream out;
     if (!out_file.empty()) out.open(out_file);
-    const char* header = "time,x,y,z,depth,roll_deg,yaw_deg,pitch_deg,u,v,w,trim,thrust0,thrust1,thrust2";
+    const char* header = "time,x,y,z,depth,roll_deg,yaw_deg,pitch_deg,u,v,w,trim,thrust0,thrust1,thrust2,rpm0,rpm1,rpm2";
     if (out) out << header << "\n";
     else std::printf("%s\n", header);
     Controller ctl;
@@ -139,16 +139,25 @@ int main(int argc, char** argv) {
     for (long long k = 0; k <= steps; ++k) {
         const sph::SensorReadings truth = vehicle->sense();
         const sph::SensorReadings s = noisy ? sensors.read(truth) : truth;  // the log shows the truth
-        const sph::ActuatorCommand c = ctl.step(s, dt, spec.thrusters.size());
+        sph::ActuatorCommand c = ctl.step(s, dt, spec.thrusters.size());
+        // Thrust allocation: propeller thrusters are driven by rpm. Invert their
+        // open-water curve at the speed the controller senses along each axis
+        // (DVL velocity; what real control software would use).
+        c.rpm.assign(spec.thrusters.size(), 0);
+        for (size_t t = 0; t < spec.thrusters.size(); ++t)
+            if (spec.thrusters[t].rpm_driven())
+                c.rpm[t] = sph::thruster_rpm_for_thrust(spec, t, c.thrust[t],
+                                                         s.velocity_body.dot(spec.thrusters[t].direction));
         vehicle->command(c);
         const sph::Vec3 e = sph::euler_from_rotation(truth.orientation);
         char row[512];
-        std::snprintf(row, sizeof row, "%.4f,%.5f,%.5f,%.5f,%.5f,%.3f,%.3f,%.3f,%.5f,%.5f,%.5f,%.4f,%.3f,%.3f,%.3f",
+        std::snprintf(row, sizeof row, "%.4f,%.5f,%.5f,%.5f,%.5f,%.3f,%.3f,%.3f,%.5f,%.5f,%.5f,%.4f,%.3f,%.3f,%.3f,%.1f,%.1f,%.1f",
                       truth.time, truth.position.x, truth.position.y, truth.position.z, truth.depth, e.x * rad,
                       e.y * rad, e.z * rad, truth.velocity_body.x, truth.velocity_body.y, truth.velocity_body.z,
                       truth.trim_position,
                       c.thrust.size() > 0 ? c.thrust[0] : 0.0, c.thrust.size() > 1 ? c.thrust[1] : 0.0,
-                      c.thrust.size() > 2 ? c.thrust[2] : 0.0);
+                      c.thrust.size() > 2 ? c.thrust[2] : 0.0, c.rpm.size() > 0 ? c.rpm[0] : 0.0,
+                      c.rpm.size() > 1 ? c.rpm[1] : 0.0, c.rpm.size() > 2 ? c.rpm[2] : 0.0);
         if (out) out << row << "\n";
         else if (k % static_cast<long long>(std::max(1.0, 1.0 / dt)) == 0) {
             std::printf("%s\n", row);

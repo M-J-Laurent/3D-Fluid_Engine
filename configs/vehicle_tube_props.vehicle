@@ -1,0 +1,36 @@
+# The tube vehicle of vehicle_tube.vehicle with rpm-driven propellers: the
+# controller commands shaft speed (ActuatorCommand::rpm) and the thrust and
+# shaft torque follow open-water curves at the advance speed each propeller
+# sees, in both backends (Fossen and SPH actuator disks).
+#
+# The open-water coefficients below are ILLUSTRATIVE (shaped like a small
+# 3-blade thruster prop), not measured: replace them with your propeller's
+# data, e.g. propeller_curve = 0 3000 my_prop_curve.txt (lines "J KT KQ").
+# Hydrodynamic coefficients: the same placeholders as vehicle_tube.vehicle.
+
+name = hull
+volume = 0.0377
+hull_mass = 36.7
+hull_cg = 0 -0.02 0
+hull_inertia = 0.18 4.5 4.5
+cb = 0 0 0
+trim_mass = 1.0
+trim_range = -0.5 0.5
+trim_speed = 0.05
+
+#                  surge  heave  sway   roll   yaw    pitch
+added_mass        = 3.8    37.7   37.7   0      4.5    4.5
+linear_damping    = 2      20     20     0.2    2.4    2.4
+quadratic_damping = 8      60     60     0.1    5.4    5.4
+
+# thruster = px py pz  dx dy dz  max_thrust_N  radius_m
+# (max_thrust only applies to thrust-commanded thrusters; these are rpm-driven)
+thruster = -0.6 0 0     1 0 0   20   0.04    # stern, 80 mm prop
+thruster = 0.45 0 0     0 1 0   5    0.03    # bow vertical, 60 mm
+thruster = -0.45 0 0    0 1 0   5    0.03    # stern vertical, 60 mm
+
+# propeller = INDEX max_rpm  kt_a kt_b  kq_a kq_b   (K_T = a + b J, K_Q = c + d J)
+# Bollard thrust at max rpm: rho n^2 D^4 K_T(0) = 1000 (3000/60)^2 0.08^4 0.4 ~ 41 N (stern).
+propeller = 0 3000   0.4 -0.4   0.05 -0.04
+propeller = 1 3000   0.4 -0.4   0.05 -0.04
+propeller = 2 3000   0.4 -0.4   0.05 -0.04

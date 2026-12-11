@@ -71,6 +71,24 @@ bool set_vehicle_param(VehicleSpec& v, const std::string& key_in, const std::str
     const std::string key = trim_ws(key_in);
     std::vector<real> x;
     if (key == "name") { v.name = trim_ws(value); return true; }
+    if (key == "propeller_curve") {  // INDEX max_rpm FILE
+        std::istringstream in(value);
+        long long idx = -1;
+        real max_rpm = 0;
+        std::string file;
+        if (!(in >> idx >> max_rpm >> file) || idx < 0 || idx >= static_cast<long long>(v.thrusters.size())) {
+            if (err) *err = "vehicle: 'propeller_curve' expects INDEX max_rpm FILE for an existing thruster";
+            return false;
+        }
+        Thruster& t = v.thrusters[idx];
+        if (!t.propeller.load(file, err)) return false;
+        t.max_rpm = max_rpm;
+        if (!(t.radius > 0)) {
+            if (err) *err = "vehicle: propeller thruster " + std::to_string(idx) + " needs a radius (8th thruster value)";
+            return false;
+        }
+        return true;
+    }
     if (!parse_reals(value, x)) {
         if (err) *err = "vehicle: '" + key + "' expects numbers, got '" + value + "'";
         return false;
@@ -93,7 +111,24 @@ bool set_vehicle_param(VehicleSpec& v, const std::string& key_in, const std::str
     else if (key == "quadratic_damping") { if (!need(6)) return false; std::copy(x.begin(), x.end(), v.quadratic_damping); }
     else if (key == "water_density") { if (!need(1)) return false; v.water_density = x[0]; }
     else if (key == "gravity") { if (!need(1)) return false; v.gravity = x[0]; }
-    else if (key == "thruster") {
+    else if (key == "propeller") {  // INDEX max_rpm kt_a kt_b kq_a kq_b
+        if (!need(6)) return false;
+        const long long idx = static_cast<long long>(x[0]);
+        if (idx < 0 || idx >= static_cast<long long>(v.thrusters.size())) {
+            if (err) *err = "vehicle: 'propeller' refers to thruster " + std::to_string(idx) + ", which isn't defined yet";
+            return false;
+        }
+        Thruster& t = v.thrusters[idx];
+        t.max_rpm = x[1];
+        t.propeller.kt[0] = x[2];
+        t.propeller.kt[1] = x[3];
+        t.propeller.kq[0] = x[4];
+        t.propeller.kq[1] = x[5];
+        if (!(t.radius > 0)) {
+            if (err) *err = "vehicle: propeller thruster " + std::to_string(idx) + " needs a radius (8th thruster value)";
+            return false;
+        }
+    } else if (key == "thruster") {
         if (x.size() != 8 && !need(7)) return false;
         Thruster t;
         t.position = {x[0], x[1], x[2]};
@@ -245,12 +280,24 @@ void FossenVehicle::derivatives(const Vec3&, const Mat3& Rm, const real* n, real
     const Vec3 Fb = mul_t(Rm, Vec3{0, s.water_density * s.volume * s.gravity, 0});
     F += Fb;
     T += cross(s.cb - rg, Fb);
-    // Thrusters.
+    // Thrusters. Propellers: open-water curve at the advance speed = the
+    // velocity of the thruster point through the water along its axis (no
+    // hull wake fraction modelled); their shaft torque reacts on the hull.
     for (size_t k = 0; k < s.thrusters.size(); ++k) {
+        const Thruster& th = s.thrusters[k];
+        if (th.rpm_driven()) {
+            const real rpm = k < cmd_.rpm.size() ? std::clamp(cmd_.rpm[k], -th.max_rpm, th.max_rpm) : 0;
+            const real va = (v + cross(w, th.position - rg)).dot(th.direction);
+            const PropellerCurve::Point pt = th.propeller.evaluate(s.water_density, 2 * th.radius, rpm / 60, va);
+            const Vec3 f = th.direction * pt.thrust;
+            F += f;
+            T += cross(th.position - rg, f) - th.direction * pt.torque;
+            continue;
+        }
         const real cmd = k < cmd_.thrust.size() ? cmd_.thrust[k] : 0;
-        const Vec3 f = s.thrusters[k].direction * std::clamp(cmd, -s.thrusters[k].max_thrust, s.thrusters[k].max_thrust);
+        const Vec3 f = th.direction * std::clamp(cmd, -th.max_thrust, th.max_thrust);
         F += f;
-        T += cross(s.thrusters[k].position - rg, f);
+        T += cross(th.position - rg, f);
     }
     // External disturbance (world).
     F += mul_t(Rm, external_force);
@@ -329,6 +376,12 @@ SensorReadings FossenVehicle::sense() const {
     return s;
 }
 
+real thruster_rpm_for_thrust(const VehicleSpec& v, size_t k, real thrust, real advance_speed) {
+    if (k >= v.thrusters.size() || !v.thrusters[k].rpm_driven()) return 0;
+    const Thruster& t = v.thrusters[k];
+    return t.propeller.rpm_for_thrust(v.water_density, 2 * t.radius, thrust, advance_speed, t.max_rpm);
+}
+
 // ---------------------------------------------------------------- SphVehicle
 
 void add_vehicle_actuator_disks(const VehicleSpec& v, SimParams& p) {
@@ -345,6 +398,7 @@ void add_vehicle_actuator_disks(const VehicleSpec& v, SimParams& p) {
         s.axis = t.direction;
         s.radius = t.radius;
         s.body = v.name;
+        if (t.rpm_driven()) s.propeller_curve = t.propeller;  // rpm-driven disk
         p.thrusters.push_back(s);
     }
 }
@@ -375,9 +429,22 @@ void SphVehicle::step(real dt) {
     for (size_t k = 0; k < spec_.thrusters.size(); ++k) {
         const Thruster& t = spec_.thrusters[k];
         const real cmd = k < cmd_.thrust.size() ? std::clamp(cmd_.thrust[k], -t.max_thrust, t.max_thrust) : 0;
+        const real rpm = k < cmd_.rpm.size() ? std::clamp(cmd_.rpm[k], -t.max_rpm, t.max_rpm) : 0;
         const int disk = solver_.thruster_index(spec_.name + "_t" + std::to_string(k));
         if (disk >= 0) {  // actuator disk: pushes the water; the solver applies the reaction to the hull
-            solver_.set_thruster(disk, cmd, 0);
+            if (t.rpm_driven())
+                solver_.set_thruster_rpm(disk, rpm);  // thrust from the curve at the inflow the disk sees
+            else
+                solver_.set_thruster(disk, cmd, 0);
+            continue;
+        }
+        if (t.rpm_driven()) {  // no disk in the config: curve at the hull's own speed, applied to the hull
+            const Vec3 r = b.R * (t.position - rg);
+            const Vec3 d = b.R * t.direction;
+            const real va = (b.v_com + cross(b.w, r)).dot(d);
+            const PropellerCurve::Point pt = t.propeller.evaluate(spec_.water_density, 2 * t.radius, rpm / 60, va);
+            F += d * pt.thrust;
+            T += cross(r, d * pt.thrust) - d * pt.torque;
             continue;
         }
         const Vec3 f = b.R * (t.direction * cmd);

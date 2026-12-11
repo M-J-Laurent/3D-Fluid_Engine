@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 
+#include "sph/thrusters.hpp"
 #include "sph/vec3.hpp"
 
 namespace sph {
@@ -37,6 +38,13 @@ struct Thruster {
     // interacts with the hull, the free surface and other thrusters. 0: the
     // force is applied straight to the hull. The Fossen backend ignores it.
     real radius = 0;
+    // Propeller (optional): the thruster is driven by shaft speed. Commands
+    // come in ActuatorCommand::rpm (clamped to +-max_rpm) and the thrust and
+    // torque follow the open-water curves at the advance speed it sees, in both
+    // backends (diameter = 2 radius, so radius must be set).
+    real max_rpm = 0;
+    PropellerCurve propeller;
+    bool rpm_driven() const { return propeller.active() && radius > 0; }
 };
 
 struct VehicleSpec {
@@ -62,6 +70,9 @@ struct VehicleSpec {
 //   trim_mass, trim_range = min max, trim_speed,
 //   added_mass = 6 values, linear_damping = 6, quadratic_damping = 6,
 //   thruster = px py pz  dx dy dz  max [radius]
+//   propeller = INDEX max_rpm kt_a kt_b kq_a kq_b   (thruster INDEX, 0-based, after its line:
+//               rpm-driven, linear open-water curves K = a + b J)
+//   propeller_curve = INDEX max_rpm FILE             (same, measured "J KT KQ" table)
 bool load_vehicle_spec(const std::string& path, VehicleSpec& out, std::string* err);
 
 struct SimParams;
@@ -70,11 +81,18 @@ struct SimParams;
 // VEHICLE_t1, ... by thruster index). Call before constructing the Solver;
 // SphVehicle then routes those thrusters' commands to the disks.
 void add_vehicle_actuator_disks(const VehicleSpec& v, SimParams& p);
+
+// Thrust allocation for controllers: the rpm that makes thruster k deliver
+// `thrust` at advance speed `advance_speed` (the vehicle's speed along the
+// thruster axis, e.g. from the DVL), from its open-water curve; clamped to
+// max_rpm. 0 for a thruster that isn't rpm-driven.
+real thruster_rpm_for_thrust(const VehicleSpec& v, size_t k, real thrust, real advance_speed);
 bool set_vehicle_param(VehicleSpec& v, const std::string& key, const std::string& value, std::string* err);
 
 // What the controller can command.
 struct ActuatorCommand {
-    std::vector<real> thrust;  // per thruster, N
+    std::vector<real> thrust;  // per thruster, N (thrusters without a propeller)
+    std::vector<real> rpm;     // per thruster, rev/min (propeller thrusters; their thrust entry is ignored)
     real trim_position = 0;    // target position of the sliding weight along body x [m]
 };
 

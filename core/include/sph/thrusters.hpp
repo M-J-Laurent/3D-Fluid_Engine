@@ -42,6 +42,29 @@
 
 namespace sph {
 
+// Propeller open-water curves K_T(J), K_Q(J): a measured table or a linear fit.
+struct PropellerCurve {
+    real kt[2] = {0, 0}, kq[2] = {0, 0};  // linear: K = a + b J
+    std::string file;                     // table source ("" = linear)
+    std::vector<std::array<real, 3>> table;  // J, KT, KQ (sorted by J)
+    bool active() const { return !table.empty() || kt[0] != 0 || kt[1] != 0; }
+    bool load(const std::string& path, std::string* err);  // lines "J KT KQ"
+    // K_T and K_Q at J (table: linear interpolation, flat beyond the ends).
+    void coefficients(real J, real* KT, real* KQ) const;
+    // Range of J the curve covers (linear: 0 to the zero-thrust J).
+    void j_range(real* lo, real* hi) const;
+    struct Point {
+        real J = 0, KT = 0, KQ = 0;
+        real thrust = 0, torque = 0;  // [N], [N m]; sign of n (reverse = negative)
+    };
+    // Open water at shaft speed n [rev/s] and advance speed Va [m/s], diameter D.
+    Point evaluate(real rho, real D, real n, real Va) const;
+    // Thrust allocation: the shaft speed [rev/min] that gives thrust T at
+    // advance speed Va, limited to |rpm| <= max_rpm (bisection; thrust grows
+    // with |n| at a fixed Va). Reverse thrust uses the same curve (approximation).
+    real rpm_for_thrust(real rho, real D, real T, real Va, real max_rpm) const;
+};
+
 struct ThrusterSpec {
     std::string name;
     Vec3 center{};
@@ -53,14 +76,8 @@ struct ThrusterSpec {
     std::string body;    // attached body name ("" = fixed in space)
     // Propeller (see above). Active when a curve is given.
     real rpm = 0;
-    real kt[2] = {0, 0}, kq[2] = {0, 0};  // linear curves (a + b J)
-    std::string curve_file;
-    std::vector<std::array<real, 3>> curve;  // J, KT, KQ (sorted by J)
-    bool propeller() const { return !curve.empty() || kt[0] != 0 || kt[1] != 0; }
-    // K_T and K_Q at J (table: linear interpolation, flat beyond the ends).
-    void coefficients(real J, real* KT, real* KQ) const;
-    // Range of J the curve covers (linear curves: 0 to the zero-thrust J).
-    void j_range(real* lo, real* hi) const;
+    PropellerCurve propeller_curve;
+    bool propeller() const { return propeller_curve.active(); }
 };
 
 bool parse_thruster_spec(const std::string& text, ThrusterSpec& out, std::string* err);

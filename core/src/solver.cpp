@@ -570,14 +570,13 @@ void Solver::apply_thrusters() {
         real thrust_cmd = t.spec.thrust, torque_cmd = t.spec.torque;
         if (t.spec.propeller()) {
             // Open-water curves at the filtered advance ratio (see thrusters.hpp).
-            const real n = t.spec.rpm / 60, D = 2 * t.spec.radius, rho = params_.target_density;
-            real jlo = 0, jhi = 0;
-            t.spec.j_range(&jlo, &jhi);
-            t.J = std::fabs(n) > 0 ? std::clamp(t.advance_speed / (std::fabs(n) * D), jlo, jhi) : 0;
-            t.spec.coefficients(t.J, &t.KT, &t.KQ);
-            const real nn = n * std::fabs(n);
-            thrust_cmd = rho * nn * D * D * D * D * t.KT;
-            torque_cmd = rho * nn * D * D * D * D * D * t.KQ;
+            const real n = t.spec.rpm / 60, D = 2 * t.spec.radius;
+            const PropellerCurve::Point pt = t.spec.propeller_curve.evaluate(params_.target_density, D, n, t.advance_speed);
+            t.J = pt.J;
+            t.KT = pt.KT;
+            t.KQ = pt.KQ;
+            thrust_cmd = pt.thrust;
+            torque_cmd = pt.torque;
             t.power = 2 * PI * std::fabs(n) * std::fabs(torque_cmd);
             t.efficiency = t.KQ > 0 ? t.J * t.KT / (2 * PI * t.KQ) : 0;
         }

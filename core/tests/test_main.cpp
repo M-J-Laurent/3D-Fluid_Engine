@@ -1140,25 +1140,32 @@ void test_propeller_curve_parsing() {
     std::string err;
     CHECK(parse_thruster_spec(std::string("p 0 0 0 1 0 0 radius=0.1 rpm=600 curve=") + path, s, &err));
     std::remove(path);
-    CHECK(s.propeller() && s.curve.size() == 3);
+    CHECK(s.propeller() && s.propeller_curve.table.size() == 3);
     real KT = 0, KQ = 0, lo = 0, hi = 0;
-    s.coefficients(0.25, &KT, &KQ);
+    s.propeller_curve.coefficients(0.25, &KT, &KQ);
     CHECK_NEAR(KT, 0.325, 1e-12);
     CHECK_NEAR(KQ, 0.0425, 1e-12);
-    s.coefficients(2.0, &KT, &KQ);
+    s.propeller_curve.coefficients(2.0, &KT, &KQ);
     CHECK_NEAR(KT, 0.05, 1e-12);
-    s.j_range(&lo, &hi);
+    s.propeller_curve.j_range(&lo, &hi);
     CHECK(lo == 0 && hi == 1.0);
     ThrusterSpec l;
     CHECK(parse_thruster_spec("p 0 0 0 1 0 0 radius=0.1 rpm=600 kt=0.4,-0.4 kq=0.05,-0.04", l, &err));
-    l.coefficients(0.5, &KT, &KQ);
+    l.propeller_curve.coefficients(0.5, &KT, &KQ);
     CHECK_NEAR(KT, 0.2, 1e-12);
     CHECK_NEAR(KQ, 0.03, 1e-12);
-    l.j_range(&lo, &hi);
+    l.propeller_curve.j_range(&lo, &hi);
     CHECK_NEAR(hi, 1.0, 1e-12);
     ThrusterSpec back;  // round trip through the config format
     CHECK(parse_thruster_spec(format_thruster_spec(l), back, &err));
-    CHECK(back.propeller() && back.rpm == 600 && back.kt[1] == -0.4);
+    CHECK(back.propeller() && back.rpm == 600 && back.propeller_curve.kt[1] == -0.4);
+    // Thrust allocation inverts the curve.
+    for (double va : {0.0, 0.2, 0.5}) {
+        const double rpm = l.propeller_curve.rpm_for_thrust(1000, 0.2, 3.0, va, 3000);
+        CHECK_NEAR(l.propeller_curve.evaluate(1000, 0.2, rpm / 60, va).thrust, 3.0, 1e-6);
+    }
+    CHECK(l.propeller_curve.rpm_for_thrust(1000, 0.2, -3.0, 0, 3000) < 0);
+    CHECK_NEAR(l.propeller_curve.rpm_for_thrust(1000, 0.2, 1e6, 0, 3000), 3000, 1e-9);  // saturates
 }
 
 // A propeller (D = 0.3 m, K_T = 0.4 - 0.4 J, K_Q = 0.05 - 0.04 J) at fixed rpm
@@ -1198,6 +1205,98 @@ void test_propeller_open_water() {
     CHECK(b[2] < 0.15);
     CHECK(std::fabs(c[0] / c[1] - 1) < 0.2);
     CHECK(c[3] < b[3]);  // advancing unloads the propeller
+}
+
+void test_vehicle_propeller_rpm() {
+    // Fossen backend: the stern propeller at a fixed rpm settles at the surge
+    // speed U where its open-water thrust at J = U / (n D) equals the hull's
+    // surge damping, rho n^2 D^4 (a + b J) = d1 U + d2 U^2. And its shaft
+    // torque reacts on the hull (rolls it the other way).
+    VehicleSpec v;
+    v.name = "hull";
+    v.hull_mass = 36.7;
+    v.trim_mass = 1;
+    v.volume = 0.0377;
+    v.hull_cg = {0, -0.02, 0};
+    v.hull_inertia = Mat3::identity() * 0.5;
+    v.linear_damping[0] = 2;
+    v.quadratic_damping[0] = 8;
+    v.added_mass[0] = 3.8;
+    for (int a = 1; a < 6; ++a) v.linear_damping[a] = 20;
+    Thruster t;
+    t.position = {-0.6, 0, 0};
+    t.direction = {1, 0, 0};
+    t.radius = 0.04;
+    t.max_rpm = 3000;
+    t.propeller.kt[0] = 0.4;
+    t.propeller.kt[1] = -0.4;
+    t.propeller.kq[0] = 0.05;
+    t.propeller.kq[1] = -0.04;
+    v.thrusters.push_back(t);
+    const double rpm = 1500, n = rpm / 60, D = 0.08;
+    // Analytic steady speed (bisection on thrust - drag).
+    auto excess = [&](double U) {
+        return 1000 * n * n * std::pow(D, 4) * (0.4 - 0.4 * U / (n * D)) - (2 * U + 8 * U * U);
+    };
+    double lo = 0, hi = n * D;
+    for (int k = 0; k < 80; ++k) (excess(0.5 * (lo + hi)) > 0 ? lo : hi) = 0.5 * (lo + hi);
+    const double U_theory = 0.5 * (lo + hi);
+    FossenVehicle f(v, 10);  // deep: surface far away
+    ActuatorCommand c;
+    c.thrust.assign(1, 0);
+    c.rpm.assign(1, rpm);
+    f.command(c);
+    for (int k = 0; k < 6000; ++k) f.step(0.01);  // 60 s
+    const SensorReadings s = f.sense();
+    std::printf("  1500 rpm: surge %.4f m/s, analytic steady %.4f m/s; roll rate %.2g rad/s (shaft torque reaction)\n",
+                s.velocity_body.x, U_theory, s.angular_rate.x);
+    CHECK_NEAR(s.velocity_body.x, U_theory, 0.005 * U_theory);
+    CHECK(f.nu[3] != 0 || std::fabs(euler_from_rotation(s.orientation).x) > 1e-6);  // torque reaction acts
+    // The thrust allocation helper reproduces the steady point: the rpm for the
+    // steady drag at U_theory is 1500.
+    CHECK_NEAR(thruster_rpm_for_thrust(v, 0, 2 * U_theory + 8 * U_theory * U_theory, U_theory), rpm, 0.5);
+}
+
+void test_sph_vehicle_rpm_reaches_disk() {
+    // SPH backend: an rpm-driven vehicle thruster becomes an actuator disk on the
+    // hull with the same curve, and the rpm command reaches it.
+    SimParams p = periodic_box_params(16, 8, 8);
+    p.characteristic_speed = 0.5;
+    BodySpec b;
+    b.name = "hull";
+    b.shape = BodyShape::BOX;
+    b.center = {0.2, 0, 0};
+    b.half = {0.2, 0.1, 0.1};
+    b.motion = BodyMotion::FREE;
+    p.bodies.push_back(b);
+    VehicleSpec v;
+    v.name = "hull";
+    v.gravity = 0;
+    Thruster t;
+    t.position = {-0.45, 0, 0};
+    t.direction = {1, 0, 0};
+    t.radius = 0.12;
+    t.max_rpm = 150;
+    t.propeller.kt[0] = 0.4;
+    t.propeller.kt[1] = -0.4;
+    t.propeller.kq[0] = 0.05;
+    t.propeller.kq[1] = -0.04;
+    v.thrusters.push_back(t);
+    add_vehicle_actuator_disks(v, p);
+    CHECK(p.thrusters.size() == 1 && p.thrusters[0].propeller());
+    Solver s(p);
+    s.generate_water();
+    SphVehicle sv(s, v);
+    ActuatorCommand c;
+    c.thrust.assign(1, 0);
+    c.rpm.assign(1, 200);  // clamped to max_rpm
+    sv.command(c);
+    for (int k = 0; k < 10; ++k) sv.step(1.0 / 60);
+    const ActuatorDisk& a = s.thrusters()[0];
+    std::printf("  disk rpm %.0f (command 200, max 150), J %.3f, thrust %.3f N, hull surge %.4f m/s\n", a.spec.rpm, a.J,
+                a.thrust_applied, s.bodies()[0].v.x);
+    CHECK_NEAR(a.spec.rpm, 150, 1e-9);
+    CHECK(a.thrust_applied > 0 && s.bodies()[0].v.x > 0);
 }
 
 void test_integrator_orders() {
@@ -1675,6 +1774,8 @@ const TestCase kTests[] = {
     {"thruster_drives_free_body", test_thruster_drives_free_body},
     {"propeller_curve_parsing", test_propeller_curve_parsing},
     {"propeller_open_water", test_propeller_open_water},
+    {"vehicle_propeller_rpm", test_vehicle_propeller_rpm},
+    {"sph_vehicle_rpm_reaches_disk", test_sph_vehicle_rpm_reaches_disk},
     {"variable_h_neighbors", test_variable_h_neighbors},
     {"leveled_neighbors", test_leveled_neighbors},
     {"hash_extreme_positions", test_hash_extreme_positions},

@@ -167,3 +167,9 @@ Measurements, experiments and rejected approaches behind the current solver. The
 - Free box (0.4 x 0.2 x 0.2 m, neutral) + stern disk (R 0.12 m, 2 N), g = 0, 1 s: hull moved 0.050 m at 0.092 m/s; momentum hull 1.478, fluid -1.478.
 - thruster_tank.cfg (dial 26.5, R 0.45 m = 2.1 spacings, 200 N): peak speed 0.25 m/s at 4 s vs ~0.4 induced / 0.8 wake from theory.
 - Propeller (D 0.3 m, 120 rpm, K_T = 0.4 - 0.4 J, K_Q = 0.05 - 0.04 J, periodic 16x10x10, 1.5 s): bollard V_a 0.055 m/s, J 0.093, T 11.76 N vs 12.96 N at J = 0 on the curve; current 0.324 m/s: V_a 0.304 (-6%), J 0.507 (nominal 0.540), T 6.40 N.
+
+## Water presets and stratification (2026-12-10)
+- Data search: both ITTC 7.5-02-01-03 PDF links were 404; the deswater.com "paper" is only the abstract page. Values come from Engineering ToolBox tables (seawater S = 35 g/kg: 0-30 C density 1028..1022, mu 1.89e-3..0.87e-3; fresh: density 999.85 (0.1 C) .. 995.65 (30 C), mu 1.7914e-3 (0.01 C) .. 0.7972e-3 (30 C)).
+- First stratified buoyancy test: a box 0.2 m tall at 0.1 m spacing (0.8 h) rose toward the surface (1015 kg/m^3 is inside the ~2% lattice volume error), then the fluid force went to exactly 0 as it sank back: fluid passed through the 2-layer body; the body spun up and fell through the floor (no body-wall contact). Same in uniform water: a resolution limit, not stratification.
+- With a resolved body (0.32 m at 0.08 m) and 1000/1100 layers, a 1050 body sank through the heavy layer until boundary masses followed the local rest density (uniform m_b = 1000 V next to 1100 water makes the buoyancy 9% low). After: settles near the interface; by 30 s it creeps to -0.23 m with a shell of entrained water averaging 1047 kg/m^3 (mu = 20 Pa s), far-field interface at 0.017.
+- thermocline_tank.cfg (SEA, 25 C over 10 C), 4 s: deep probe -0.37%, upper -3.15% (usual surface offset).

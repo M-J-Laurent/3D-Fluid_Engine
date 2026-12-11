@@ -71,6 +71,7 @@ Solver::Solver(const SimParams& params)
     adaptive_ = params_.max_refine_level > 0;
     build_volume_anchor_table();
     configure_periodicity();
+    build_rest_profile();
 }
 
 void Solver::configure_periodicity() {
@@ -166,6 +167,58 @@ real Solver::density_from_pressure(real p) const {
     return params_.target_density * std::pow(r, 1 / params_.tait_gamma);
 }
 
+// Stratified water: the same Tait law about each particle's own rest density,
+// B_i = rho0_i c^2 / gamma (one speed of sound for the whole fluid).
+real Solver::pressure_from_density(real density, real rest_density) const {
+    const real B = rest_density * params_.speed_of_sound * params_.speed_of_sound / params_.tait_gamma;
+    const real p = B * (std::pow(std::max(density / rest_density, real(0)), params_.tait_gamma) - 1);
+    return params_.density_mode == DensityMode::SUMMATION ? std::max(p, real(0)) : p;
+}
+
+real Solver::density_from_pressure(real p, real rest_density) const {
+    const real B = rest_density * params_.speed_of_sound * params_.speed_of_sound / params_.tait_gamma;
+    return rest_density * std::pow(std::max(p / B + 1, real(1e-6)), 1 / params_.tait_gamma);
+}
+
+void Solver::build_rest_profile() {
+    // (y, rho0) from params.density_profile, or from temperature_profile
+    // through the water tables (water.hpp) at the preset's salinity.
+    rest_profile_.clear();
+    if (!params_.density_profile.empty()) {
+        rest_profile_ = params_.density_profile;
+    } else if (!params_.temperature_profile.empty()) {
+        const real S = params_.water == WaterPreset::SEA ? params_.salinity : 0;
+        if (params_.water == WaterPreset::CUSTOM)
+            std::fprintf(stderr, "temperature_profile with water = CUSTOM: using fresh-water tables\n");
+        for (const auto& [y, T] : params_.temperature_profile)
+            rest_profile_.emplace_back(y, water_properties(T, S).density);
+    }
+    std::sort(rest_profile_.begin(), rest_profile_.end());
+}
+
+real Solver::rest_density_at(real y) const {
+    if (rest_profile_.empty()) return params_.target_density;
+    if (y <= rest_profile_.front().first) return rest_profile_.front().second;
+    if (y >= rest_profile_.back().first) return rest_profile_.back().second;
+    size_t k = 1;
+    while (rest_profile_[k].first < y) ++k;
+    const auto& a = rest_profile_[k - 1];
+    const auto& b = rest_profile_[k];
+    return a.second + (y - a.first) / (b.first - a.first) * (b.second - a.second);
+}
+
+real Solver::hydrostatic_pressure_at(real y) const {
+    // p(y) = g * integral from y to the still surface of rho0(y') dy' (gauge).
+    const real top = initial_surface_y_;
+    if (y >= top) return 0;
+    if (rest_profile_.empty()) return params_.target_density * params_.gravConstant * (top - y);
+    const int steps = 400;
+    const real dy = (top - y) / steps;
+    real sum = 0;
+    for (int k = 0; k < steps; ++k) sum += rest_density_at(y + (k + 0.5) * dy);
+    return params_.gravConstant * sum * dy;
+}
+
 real Solver::rand_range(real lo, real hi) { return lo + (hi - lo) * unit_real(rng_state_); }
 
 void Solver::resize_state(size_t n) {
@@ -174,6 +227,7 @@ void Solver::resize_state(size_t n) {
     densities.resize(n);
     pressures.resize(n);
     masses.resize(n);
+    rest_densities.resize(n, params_.target_density);
     prev_positions.resize(n);
     xsph_velocity_correction.resize(n);
     accelerations.resize(n);
@@ -200,6 +254,7 @@ int Solver::add_particle(const Vec3& position, const Vec3& velocity, real mass) 
     prev_positions[i] = position;
     velocities[i] = velocity;
     masses[i] = mass;
+    rest_densities[i] = params_.target_density;  // stratified callers overwrite it
     levels[i] = 0;
     smoothing_lengths[i] = spec_.smoothing_radius;
     densities[i] = params_.target_density;  // a sensible start for CONTINUITY; SUMMATION recomputes it
@@ -252,6 +307,7 @@ void Solver::sort_particles() {
     permute(densities, order, sr);
     permute(pressures, order, sr);
     permute(masses, order, sr);
+    permute(rest_densities, order, sr);
     permute(particle_ids, order, su);
     if (use_level_hash()) {
         level_hash_.adopt_sorted_order();
@@ -772,6 +828,7 @@ void Solver::build_container_walls(int layers) {
     setup_thrusters();
     boundary_pressures.assign(boundary_positions.size(), 0);
     boundary_densities.assign(boundary_positions.size(), params_.target_density);
+    boundary_base_masses = boundary_masses;
     boundary_h_.resize(boundary_positions.size());
     for (size_t b = 0; b < boundary_h_.size(); ++b) boundary_h_[b] = smoothing_length_of_level(boundary_levels_[b]);
     if (!bodies_.empty()) boundary_hash_.build(boundary_positions, spec_.smoothing_radius);  // walls stay packed first
@@ -823,13 +880,16 @@ void Solver::generate_water() {
 
     for (size_t i = 0; i < positions.size(); ++i) {
         velocities[i] = {};
-        masses[i] = particle_mass_;
-        // CONTINUITY: start in hydrostatic equilibrium (p = rho0 g depth, and the
-        // matching density) instead of uncompressed water that has to slump and
-        // ring before it settles. SUMMATION recomputes density every step anyway.
-        const real depth = std::max(initial_surface_y_ - positions[i].y, real(0));
-        pressures[i] = params_.target_density * params_.gravConstant * depth;
-        densities[i] = density_from_pressure(pressures[i]);
+        // Stratified water: each particle's rest density from its height; the
+        // mass scales with it (same lattice volume per particle).
+        rest_densities[i] = rest_density_at(positions[i].y);
+        masses[i] = particle_mass_ * rest_densities[i] / params_.target_density;
+        // CONTINUITY: start in hydrostatic equilibrium (p = g * integral of rho0
+        // over the depth, and the matching density) instead of uncompressed
+        // water that has to slump and ring before it settles. SUMMATION
+        // recomputes density every step anyway.
+        pressures[i] = hydrostatic_pressure_at(positions[i].y);
+        densities[i] = density_from_pressure(pressures[i], rest_densities[i]);
         prev_positions[i] = positions[i];
         xsph_velocity_correction[i] = {};
         particle_ids[i] = static_cast<uint32_t>(i);
@@ -1134,7 +1194,7 @@ void Solver::compute_densities() {
                 rho += boundary_masses[b] * KW(i, b).poly6(pv(pi, boundary_positions[b]).length());
             }
         densities[i] = rho;
-        pressures[i] = pressure_from_density(rho);
+        pressures[i] = pressure_from_density(rho, rest_densities[i]);
         sum += rho;
     }
     avDens = n > 0 ? sum / n : 0;
@@ -1147,7 +1207,7 @@ void Solver::compute_pressures() {
     real sum = 0;
 #pragma omp parallel for schedule(static) reduction(+ : sum)
     for (int i = 0; i < n; ++i) {
-        pressures[i] = pressure_from_density(densities[i]);
+        pressures[i] = pressure_from_density(densities[i], rest_densities[i]);
         sum += densities[i];
     }
     avDens = n > 0 ? sum / n : 0;
@@ -1199,7 +1259,7 @@ void Solver::compute_wall_pressures() {
 #pragma omp parallel for schedule(dynamic, 64)
     for (int b = 0; b < nbi; ++b) {
         if (wmask && !(*wmask)[b]) continue;
-        real sw = 0, sp = 0, sf = 0;
+        real sw = 0, sp = 0, sf = 0, srho0 = 0;
         Vec3 srx{}, sv{};
         const Vec3 xb = boundary_positions[b];
         for (int k = off[b]; k < off[b + 1]; ++k) {
@@ -1208,6 +1268,7 @@ void Solver::compute_wall_pressures() {
             sw += w;
             sp += pressures[f] * w;
             sv += velocities[f] * w;
+            srho0 += rest_densities[f] * w;
             srx += pv(xb, positions[f]) * (densities[f] * w);
             if (field) sf += interaction_acceleration(f).dot(pv(xb, positions[f])) * (densities[f] * w);
         }
@@ -1216,7 +1277,14 @@ void Solver::compute_wall_pressures() {
         real p = sw > 0 ? (sp + gb.dot(srx) + sf) / sw : 0;
         if (clamp) p = std::max(p, real(0));
         boundary_pressures[b] = p;
-        boundary_densities[b] = density_from_pressure(p);
+        // Stratified water: the wall takes the rest density of the fluid next to
+        // it, and so does its mass (m_b = rho0_local V): a boundary particle
+        // stands for a volume m_b / rho_b in every sum, so with the uniform mass
+        // next to 1100 kg/m^3 water a body's buoyancy came out 9% low (a 1050
+        // kg/m^3 body sank through the heavy layer).
+        boundary_densities[b] = sw > 0 ? density_from_pressure(p, srho0 / sw) : density_from_pressure(p);
+        if (stratified() && sw > 0 && boundary_base_masses.size() == nb)
+            boundary_masses[b] = boundary_base_masses[b] * (srho0 / sw) / params_.target_density;
         // No-slip (Adami et al. 2012): the wall particle carries the fluid
         // velocity mirrored through the wall velocity, 2 v_w - v~ (v~ = Shepard
         // fluid velocity at it), so the viscous term sees the shear profile
@@ -1340,7 +1408,7 @@ void Solver::add_pressure_acceleration() {
             if (boff.size() == static_cast<size_t>(n) + 1)
                 for (int kk = boff[i]; kk < boff[i + 1]; ++kk) {
                     const int b = bidx[kk];
-                    const real w = boundary_masses[b] / params_.target_density *
+                    const real w = boundary_volume(b) *
                                    KW(i, b).poly6(pv(pi, boundary_positions[b]).length());
                     spread += w * std::abs(boundary_h_[b] - smoothing_lengths[i]);
                     weight += w;
@@ -1516,13 +1584,13 @@ void Solver::add_surface_tension_acceleration() {
         }
         Vec3 gw{};          // wall part of the colour gradient: points toward the solid
         real wall_fill = 0;  // fraction of the kernel filled by solid (Poly6, rest volumes)
-        real fill = masses[i] / params_.target_density * K(i, i).poly6(0);
+        real fill = masses[i] / rest_densities[i] * K(i, i).poly6(0);
         if (walls)
             for (int k = boff[i]; k < boff[i + 1]; ++k) {
                 const int b = bidx[k];
                 const Vec3 xib = pv(positions[i], boundary_positions[b]);
                 const real r = xib.length();
-                const real vb = boundary_masses[b] / params_.target_density;
+                const real vb = boundary_volume(b);
                 gw += grad_w(KW(i, b), xib, r) * vb;
                 const real w = vb * KW(i, b).poly6(r);
                 wall_fill += w;
@@ -1531,7 +1599,7 @@ void Solver::add_surface_tension_acceleration() {
         if (contact && wall_fill > 0)
             for (int k = off[i]; k < off[i + 1]; ++k) {
                 const int j = idx[k];
-                fill += masses[j] / params_.target_density * K(i, j).poly6(pv(positions[i], positions[j]).length());
+                fill += masses[j] / rest_densities[j] * K(i, j).poly6(pv(positions[i], positions[j]).length());
             }
         g += gw;
         // Wall adhesion (Brackbill 1992): where the water surface meets a solid,
@@ -1637,7 +1705,7 @@ void Solver::add_vorticity_confinement() {
                 const Vec3 xib = pv(positions[i], boundary_positions[b]);
                 const Vec3 vb = noslip ? boundary_noslip_velocities_[b] : boundary_velocities_[b];
                 w += cross(grad_w(KW(i, b), xib, xib.length()), vb - velocities[i]) *
-                     (boundary_masses[b] / params_.target_density);
+                     (boundary_volume(b));
             }
         vorticity_[i] = w;
     }
@@ -1707,7 +1775,7 @@ void Solver::compute_kernel_correction() {
                 const int b = bidx[k];
                 const Vec3 xib = pv(xi, boundary_positions[b]);
                 const real r = xib.length();
-                const real vb = boundary_masses[b] / params_.target_density;
+                const real vb = boundary_volume(b);
                 M += Mat3::outer(grad_w(KW(i, b), xib, r), pv(boundary_positions[b], xi)) * vb;
                 coverage += vb * KW(i, b).poly6(r);
             }
@@ -1781,7 +1849,7 @@ void Solver::compute_density_rates() {
         const Vec3 xi = positions[i];
         const Vec3 vi = transport(i);
         real d = 0, diffusion = 0;
-        real gamma = anchor ? masses[i] / rho0 * K(i, i).poly6(0) : 0;
+        real gamma = anchor ? masses[i] / rest_densities[i] * K(i, i).poly6(0) : 0;
         Vec3 moment{};
         for (int k = off[i]; k < off[i + 1]; ++k) {
             const int j = idx[k];
@@ -1790,14 +1858,19 @@ void Solver::compute_density_rates() {
             const Vec3 gw = grad_w(K(i, j), xij, r);
             d += masses[j] * (vi - transport(j)).dot(gw);
             if (anchor) {
-                const real w = masses[j] / rho0 * K(i, j).poly6(r);
+                const real w = masses[j] / rest_densities[j] * K(i, j).poly6(r);
                 gamma += w;
                 moment -= xij * w;
             }
             if (delta_c > 0) {
                 const real hs = 0.5 * K(i, j).h;  // smoothing length = half the pair's support
-                const real rho_h = -hydro * (positions[j].y - xi.y);
-                const real drho = densities[j] - densities[i] - rho_h;
+                // Stratified water: diffuse only the COMPRESSION rho / rho0, never
+                // the physical density step between layers (that would mix the
+                // stratification numerically). Uniform water: identical to
+                // rho_j - rho_i - rho^H.
+                const real r0i = rest_densities[i], r0j = rest_densities[j], r0 = 0.5 * (r0i + r0j);
+                const real rho_h = -hydro * (r0 / rho0) * (positions[j].y - xi.y);
+                const real drho = r0 * (densities[j] / r0j - densities[i] / r0i) - rho_h;
                 // psi_ij . grad_i W with x_ji = -x_ij. (Antuono's renormalized-gradient
                 // form was tried 2026-12-09: it made the long-run volume drift under
                 // the interact tool worse, 18% vs 4.6%. Diffusing smooth gradients
@@ -1814,7 +1887,7 @@ void Solver::compute_density_rates() {
                 const Vec3 gwb = grad_w(KW(i, b), xib, rb);
                 d += boundary_masses[b] * (vi - boundary_velocities_[b]).dot(gwb);
                 if (anchor) {
-                    const real w = boundary_masses[b] / rho0 * KW(i, b).poly6(rb);
+                    const real w = boundary_volume(b) * KW(i, b).poly6(rb);
                     gamma += w;
                     moment -= xib * w;
                 }
@@ -1828,14 +1901,14 @@ void Solver::compute_density_rates() {
                 const size_t u = std::upper_bound(anchor_R_.begin(), anchor_R_.end(), R) - anchor_R_.begin();
                 const real t = (R - anchor_R_[u - 1]) / (anchor_R_[u] - anchor_R_[u - 1]);
                 const real fill = anchor_F_[u - 1] + t * (anchor_F_[u] - anchor_F_[u - 1]);
-                const real geo = rho0 * gamma / (anchor_full_ * fill);  // density the spacing implies
-                const real conf = (1 - smoothstep(0.25, 0.4, std::fabs(geo / rho0 - 1))) *
+                const real geo = rest_densities[i] * gamma / (anchor_full_ * fill);  // density the spacing implies
+                const real conf = (1 - smoothstep(0.25, 0.4, std::fabs(geo / rest_densities[i] - 1))) *
                                   (1 - smoothstep(0.85 * r_max, r_max, R));
-                const real e = (densities[i] - geo) / rho0;
+                const real e = (densities[i] - geo) / rest_densities[i];
                 const real a = std::fabs(e);
                 const real f = a > 2 * tol ? a - 1.5 * tol : (a > tol ? (a - tol) * (a - tol) / (2 * tol) : 0);
                 if (f > 0 && conf > 0) {
-                    rate -= std::copysign(f, e) * rho0 * conf * c / (160 * Hi);
+                    rate -= std::copysign(f, e) * rest_densities[i] * conf * c / (160 * Hi);
                     ++anchor_active;
                 }
             }
@@ -1942,7 +2015,7 @@ void Solver::compute_particle_shifting() {
                 const KernelSet kb = KW(i, b);
                 const Vec3 xib = pv(xi, boundary_positions[b]);
                 const real r = xib.length();
-                const real vb = boundary_masses[b] / params_.target_density;
+                const real vb = boundary_volume(b);
                 const Vec3 gw = grad_w(kb, xib, r) * vb;
                 grad_c += gw;
                 shift += gw * anti_clump(kb, r);
@@ -2178,6 +2251,7 @@ void Solver::split_particle(int i) {
         positions[k] = x + off;
         prev_positions[k] = x + off;
         masses[k] = child_mass;
+        rest_densities[k] = rest_densities[i];
         levels[k] = static_cast<uint8_t>(lv + 1);
         smoothing_lengths[k] = child_h;
         xsph_velocity_correction[k] = {};
@@ -2220,7 +2294,7 @@ void Solver::merge_particles() {
         {
             real m = 0, ke_before = 0, hmax = 0;
             Vec3 mx{}, mv{};
-            real mrho = 0;
+            real mrho = 0, mrho0 = 0;
             int keep = group[0];
             for (int k = 0; k < 8; ++k) {
                 const int j = group[k];
@@ -2228,6 +2302,7 @@ void Solver::merge_particles() {
                 mx += positions[j] * masses[j];
                 mv += velocities[j] * masses[j];
                 mrho += densities[j] * masses[j];
+                mrho0 += rest_densities[j] * masses[j];
                 ke_before += 0.5 * masses[j] * velocities[j].length_squared();
                 hmax = std::max(hmax, smoothing_lengths[j]);
                 if (particle_ids[j] < particle_ids[keep]) keep = j;
@@ -2241,7 +2316,8 @@ void Solver::merge_particles() {
             velocities[keep] = v;
             masses[keep] = m;
             densities[keep] = mrho / m;
-            pressures[keep] = pressure_from_density(densities[keep]);
+            rest_densities[keep] = mrho0 / m;
+            pressures[keep] = pressure_from_density(densities[keep], rest_densities[keep]);
             levels[keep] = static_cast<uint8_t>(lv - 1);
             smoothing_lengths[keep] = hmax;  // relaxes up toward the coarser target
             xsph_velocity_correction[keep] = {};
@@ -2282,7 +2358,8 @@ void Solver::merge_particles() {
         prev_positions[host] = positions[host];
         velocities[host] = v;
         densities[host] = (densities[i] * masses[i] + densities[host] * masses[host]) / m;
-        pressures[host] = pressure_from_density(densities[host]);
+        rest_densities[host] = (rest_densities[i] * masses[i] + rest_densities[host] * masses[host]) / m;
+        pressures[host] = pressure_from_density(densities[host], rest_densities[host]);
         masses[host] = m;
         remove[i] = 1;
         claimed[i] = claimed[host] = 1;
@@ -2298,6 +2375,7 @@ void Solver::merge_particles() {
             densities[w] = densities[i];
             pressures[w] = pressures[i];
             masses[w] = masses[i];
+            rest_densities[w] = rest_densities[i];
             prev_positions[w] = prev_positions[i];
             xsph_velocity_correction[w] = xsph_velocity_correction[i];
             particle_ids[w] = particle_ids[i];
@@ -2527,8 +2605,7 @@ ProbeSample Solver::sample_probe(const ProbeSpec& spec) const {
         case ProbeReference::HYDROSTATIC:
             // Real water at rest: gauge pressure = rho0 g (depth below the free surface).
             s.has_reference = true;
-            s.reference = params_.target_density * params_.gravConstant *
-                          std::max(initial_surface_y_ - spec.position.y, real(0));
+            s.reference = hydrostatic_pressure_at(spec.position.y);  // integrates a stratification
             break;
     }
     return s;
@@ -2577,7 +2654,7 @@ SimStats Solver::compute_stats() const {
     if (n == 0) return s;
     const real top = params_.boundary_pos.y + params_.boundary_dim.y * 0.5;
     const real rho0 = params_.target_density, g = params_.tait_gamma;
-    real dsum = 0, psum = 0;
+    real dsum = 0, psum = 0, max_rel = 0;
     s.top_y = -std::numeric_limits<real>::infinity();
     s.front_x = -std::numeric_limits<real>::infinity();
     s.min_density = std::numeric_limits<real>::infinity();
@@ -2599,19 +2676,22 @@ SimStats Solver::compute_stats() const {
         s.max_density = std::max(s.max_density, densities[i]);
         s.kinetic_energy += 0.5 * masses[i] * v.length_squared();
         s.potential_energy += masses[i] * params_.gravConstant * p.y;
-        if (densities[i] > rho0 || params_.density_mode == DensityMode::CONTINUITY) {
-            // e(rho) = B [ (rho^(g-1) - rho0^(g-1)) / ((g-1) rho0^g) + 1/rho - 1/rho0 ]
+        const real r0 = rest_densities.size() == positions.size() ? rest_densities[i] : rho0;
+        max_rel = std::max(max_rel, densities[i] / r0);
+        if (densities[i] > r0 || params_.density_mode == DensityMode::CONTINUITY) {
+            // e(rho) = B [ (rho^(g-1) - rho0^(g-1)) / ((g-1) rho0^g) + 1/rho - 1/rho0 ]  (per-particle rho0)
             const real r = densities[i];
-            s.internal_energy += masses[i] * tait_B_ *
-                                 ((std::pow(r, g - 1) - std::pow(rho0, g - 1)) / ((g - 1) * std::pow(rho0, g)) +
-                                  1 / r - 1 / rho0);
+            const real B = tait_B_ * r0 / rho0;
+            s.internal_energy += masses[i] * B *
+                                 ((std::pow(r, g - 1) - std::pow(r0, g - 1)) / ((g - 1) * std::pow(r0, g)) +
+                                  1 / r - 1 / r0);
         }
         s.top_y = std::max(s.top_y, p.y);
         s.front_x = std::max(s.front_x, p.x);
     }
     s.avg_density = dsum / n;
     s.avg_pressure = psum / n;
-    s.max_compression = s.max_density / params_.target_density - 1;
+    s.max_compression = max_rel - 1;  // relative to each particle's own rest density
     s.mach_number = params_.speed_of_sound > 0 ? s.max_speed / params_.speed_of_sound : 0;
     if (neighbors.neighbor_offsets.size() == static_cast<size_t>(n) + 1) {
         s.min_neighbors = std::numeric_limits<int>::max();

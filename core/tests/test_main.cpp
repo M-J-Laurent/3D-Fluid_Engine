@@ -1324,6 +1324,125 @@ void test_water_presets() {
     CHECK_NEAR(s.params().dynamic_viscosity, 1.41e-3, 1e-12);
 }
 
+// Two-layer tank: 1030 kg/m^3 below y = -0.2, 1000 above (a sharp halocline),
+// water from the floor (y = -0.8) to y = 0.4.
+SimParams two_layer_params() {
+    SimParams p;
+    p.order_of_inacuracy = 25.5;  // spacing ~0.1 m
+    p.boundary_dim = {1.0, 1.6, 0.6};
+    p.boundary_pos = {0, 0, 0};
+    p.fluid_dim = {1.0, 1.2, 0.6};
+    p.fluid_pos = {0, -0.2, 0};
+    std::string err;
+    set_param(p, "density_profile", "-0.25 1030  -0.15 1000", &err);
+    p.calibrate_time_error = false;
+    p.max_substeps = 100000;
+    return p;
+}
+
+void test_stratified_still_water() {
+    // Stratified still water stays still and stratified: no numerical mixing
+    // across the interface, and the deep pressure follows the integrated
+    // density profile (not rho0 g depth).
+    SimParams p = two_layer_params();
+    Solver s(p);
+    s.generate_water();
+    CHECK(s.stratified());
+    int heavy = 0;
+    for (int i = 0; i < s.num_of_particles(); ++i) heavy += s.rest_densities[i] > 1015;
+    RealtimeDriver d(s);
+    for (int f = 0; f < 180; ++f) d.tick(1.0 / 60);  // 3 s
+    const double sp = s.spec().particle_spacing;
+    int heavy_high = 0, light_low = 0, band = 0;
+    double pband = 0;
+    for (int i = 0; i < s.num_of_particles(); ++i) {
+        const double y = s.positions[i].y;
+        if (s.rest_densities[i] > 1015 && y > -0.2 + sp) ++heavy_high;
+        if (s.rest_densities[i] < 1015 && y < -0.2 - sp) ++light_low;
+        if (std::fabs(y + 0.6) < 0.06) {
+            pband += s.pressures[i];
+            ++band;
+        }
+    }
+    pband /= std::max(band, 1);
+    const double ref = s.hydrostatic_pressure_at(-0.6);
+    const SimStats st = s.compute_stats();
+    std::printf("  3 s: %d heavy particles, %d above the interface, %d light below it; pressure at y=-0.6: %.0f Pa vs "
+                "integrated profile %.0f (%+.1f%%); KE %.3g J, max speed %.3f m/s\n",
+                heavy, heavy_high, light_low, pband, ref, 100 * (pband / ref - 1), st.kinetic_energy, st.max_speed);
+    CHECK(heavy > 0);
+    CHECK(heavy_high == 0 && light_low == 0);
+    CHECK(std::fabs(pband / ref - 1) < 0.05);
+    CHECK(st.max_speed < 0.1);
+}
+
+void test_neutral_buoyancy_at_interface() {
+    // A free body denser than the upper layer and lighter than the lower one,
+    // released in the upper layer, sinks and stops at the interface, where it
+    // is neutrally buoyant (what a submersible meets at a thermocline).
+    // Exaggerated contrast (1000 / 1100, body 1050): a body's buoyant volume is
+    // quantized to lattice cells (~2% here), so smaller contrasts need finer
+    // particles. The body is >= 4 particles thick: thinner bodies leak fluid.
+    SimParams p;
+    p.order_of_inacuracy = 25.2;  // spacing ~0.08 m
+    p.boundary_dim = {1.2, 2.0, 1.2};
+    p.boundary_pos = {0, 0, 0};  // floor at y = -1
+    p.fluid_dim = {1.2, 1.8, 1.2};
+    p.fluid_pos = {0, -0.1, 0};  // water up to y = 0.8
+    std::string err;
+    set_param(p, "density_profile", "-0.05 1100  0.05 1000", &err);
+    p.calibrate_time_error = false;
+    p.max_substeps = 100000;
+    BodySpec b;
+    b.name = "probe";
+    b.shape = BodyShape::BOX;
+    b.center = {0, 0.4, 0};
+    b.half = {0.16, 0.16, 0.16};
+    b.motion = BodyMotion::FREE;
+    b.density = 1050;
+    p.bodies.push_back(b);
+    p.dynamic_viscosity = 20;  // damps the settling (internal-wave) oscillation
+    Solver s(p);
+    s.generate_water();
+    RealtimeDriver d(s);
+    const double y0 = s.bodies()[0].x.y;
+    double ymin = y0;
+    for (int f = 0; f < 600; ++f) {  // 10 s
+        d.tick(1.0 / 60);
+        ymin = std::min(ymin, s.bodies()[0].x.y);
+    }
+    const Body& body = s.bodies()[0];
+    // Water around the body: mean rest density in a shell one spacing thick
+    // around it, and where the interface is far from it.
+    double shell = 0, far_y = 0;
+    int ns = 0, nf = 0;
+    const double sp = s.spec().particle_spacing;
+    for (int i = 0; i < s.num_of_particles(); ++i) {
+        const Vec3 d = s.positions[i] - body.x;
+        const double m = std::max({std::fabs(d.x), std::fabs(d.y), std::fabs(d.z)});
+        if (m < 0.16 + 1.5 * sp) {
+            shell += s.rest_densities[i];
+            ++ns;
+        }
+        if (std::hypot(d.x, d.z) > 0.45 && std::fabs(s.rest_densities[i] - 1050) < 30) {
+            far_y += s.positions[i].y;
+            ++nf;
+        }
+    }
+    std::printf("  water around the body: mean rest density %.0f kg/m^3 (%d particles); far-field interface at y=%.3f\n",
+                shell / std::max(ns, 1), ns, nf ? far_y / nf : 0.0);
+    std::printf("  body (1050 kg/m^3) released at y=%.3f: after 10 s at y=%.3f (lowest %.3f), v_y %.4f m/s; "
+                "interface at y=0 (1100 below, 1000 above), floor at y=-1\n",
+                y0, body.x.y, ymin, body.v.y);
+    CHECK(body.x.y < y0 - 0.2);                       // it sank out of the light layer
+    CHECK(std::fabs(body.x.y) < 0.2 && ymin > -0.5);  // and settled at the interface, far above the floor
+    // It is neutral relative to the water around it. (Measured 2026-12-10: it
+    // keeps creeping down to ~-0.23 by 30 s because, at this deliberately high
+    // viscosity, it drags light water down with it: the shell around it then
+    // averages ~1047 kg/m^3 while the far-field interface stays at y ~ 0.)
+    CHECK(std::fabs(shell / std::max(ns, 1) - 1050) < 30);
+    CHECK(std::fabs(nf ? far_y / nf : 1.0) < 0.1);
+}
 void test_integrator_orders() {
     // Each integrator must reach (about) its textbook order on a moving scene.
     // Verlet was stuck at 1.0 before velocity-dependent forces, XSPH and the
@@ -1802,6 +1921,8 @@ const TestCase kTests[] = {
     {"vehicle_propeller_rpm", test_vehicle_propeller_rpm},
     {"sph_vehicle_rpm_reaches_disk", test_sph_vehicle_rpm_reaches_disk},
     {"water_presets", test_water_presets},
+    {"stratified_still_water", test_stratified_still_water},
+    {"neutral_buoyancy_at_interface", test_neutral_buoyancy_at_interface},
     {"variable_h_neighbors", test_variable_h_neighbors},
     {"leveled_neighbors", test_leveled_neighbors},
     {"hash_extreme_positions", test_hash_extreme_positions},

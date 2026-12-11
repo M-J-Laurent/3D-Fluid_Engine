@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <fstream>
 #include <functional>
@@ -50,6 +52,8 @@ bool parse_bool(const std::string& s, bool& out) {
     if (t == "false" || t == "0" || t == "no" || t == "off") { out = false; return true; }
     return false;
 }
+
+bool parse_profile(const std::string& text, std::vector<std::pair<real, real>>& out);
 
 // Accepts "x, y, z", "(x, y, z)" or "Vector3(x, y, z)".
 bool parse_vec3(const std::string& s, Vec3& out) {
@@ -149,6 +153,10 @@ const std::map<std::string, Setter>& setters() {
              return false;
          }},
         {"water_temperature", real_field(&SimParams::water_temperature)},
+        {"density_profile",
+         [](SimParams& p, const std::string& v) { return parse_profile(v, p.density_profile); }},
+        {"temperature_profile",
+         [](SimParams& p, const std::string& v) { return parse_profile(v, p.temperature_profile); }},
         {"salinity", real_field(&SimParams::salinity)},
         {"wall_pressure",
          [](SimParams& p, const std::string& v) {
@@ -258,6 +266,26 @@ const std::map<std::string, Setter>& setters() {
         {"debug", bool_field(&SimParams::debug)},
     };
     return table;
+}
+
+// "y1 v1 y2 v2 ..." (commas allowed): pairs sorted by y; empty clears.
+bool parse_profile(const std::string& text, std::vector<std::pair<real, real>>& out) {
+    std::string t = text;
+    for (char& c : t)
+        if (c == ',' || c == ';') c = ' ';
+    std::istringstream in(t);
+    std::vector<real> x;
+    for (std::string w; in >> w;) {
+        char* end = nullptr;
+        const real v = std::strtod(w.c_str(), &end);
+        if (!end || *end != '\0' || !std::isfinite(v)) return false;
+        x.push_back(v);
+    }
+    if (x.size() % 2 != 0) return false;
+    out.clear();
+    for (size_t k = 0; k < x.size(); k += 2) out.emplace_back(x[k], x[k + 1]);
+    std::sort(out.begin(), out.end());
+    return true;
 }
 
 std::string fmt_real(real v) {
@@ -407,6 +435,16 @@ std::string dump_params(const SimParams& p) {
       << "water = " << to_string(p.water) << "\n"
       << "water_temperature = " << fmt_real(p.water_temperature) << "\n"
       << "salinity = " << fmt_real(p.salinity) << "\n"
+      << "density_profile =" << [&] {
+             std::string s;
+             for (const auto& [y, v] : p.density_profile) s += " " + fmt_real(y) + " " + fmt_real(v);
+             return s;
+         }() << "\n"
+      << "temperature_profile =" << [&] {
+             std::string s;
+             for (const auto& [y, v] : p.temperature_profile) s += " " + fmt_real(y) + " " + fmt_real(v);
+             return s;
+         }() << "\n"
       << "speed_of_sound = " << knob(p.auto_knobs.speed_of_sound, p.speed_of_sound) << "\n"
       << "tait_gamma = " << fmt_real(p.tait_gamma) << "\n"
       << "artificial_viscosity = " << knob(p.auto_knobs.artificial_viscosity, p.artificial_viscosity) << "\n"

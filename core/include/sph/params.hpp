@@ -137,6 +137,15 @@ struct SimParams {
     WaterPreset water = WaterPreset::CUSTOM;
     real water_temperature = 15;
     real salinity = 35;
+    // Stratification (thermocline / halocline): each fluid particle gets its
+    // own rest density from its initial height, from either
+    //   density_profile     = y1 rho1  y2 rho2 ...   (world y [m], kg/m^3), or
+    //   temperature_profile = y1 T1    y2 T2 ...     (world y [m], C; with the
+    //                         water preset's salinity: FRESH 0, SEA `salinity`)
+    // piecewise linear in y, flat beyond the ends. Empty = uniform water.
+    // Viscosity stays uniform (target values). Use CONTINUITY density.
+    std::vector<std::pair<real, real>> density_profile;
+    std::vector<std::pair<real, real>> temperature_profile;
     // Weakly-compressible equation of state (Tait): p = B((rho/rho0)^gamma - 1),
     // B = rho0 c^2 / gamma. Real water has c ~ 1480 m/s. A lower c keeps the
     // time step large; density error is roughly (v_max/c)^2, so c >= 10*v_max

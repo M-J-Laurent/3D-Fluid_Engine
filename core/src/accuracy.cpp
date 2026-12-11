@@ -333,6 +333,47 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
         b.sources.push_back(e);
     }
 
+    if (!p.density_profile.empty() || !p.temperature_profile.empty()) {
+        ErrorSource e;
+        e.name = "stratification";
+        e.knob = p.density_profile.empty() ? "temperature_profile" : "density_profile";
+        e.setting = std::string("per-particle rest density from the initial height") +
+                    (p.density_mode == DensityMode::SUMMATION ? " (SUMMATION: smears interfaces, use CONTINUITY)" : "");
+        e.estimate = -1;
+        e.basis = ErrorBasis::UNQUANTIFIED;
+        e.note = "delta-SPH diffuses compression only; walls/bodies take the local rest density and mass; viscosity "
+                 "uniform. Measured: two-layer still water, 0 particles crossed in 3 s, deep pressure -0.0% vs the "
+                 "integrated profile; a 1050 kg/m^3 body settles at a 1000/1100 interface";
+        b.sources.push_back(e);
+    }
+    if (!p.bodies.empty()) {
+        // Boundary particles keep fluid out only if a body is at least about
+        // one and a half kernel supports thick (measured 2026-12-10: a box 0.8 h
+        // thick leaked and fell through the water; 1.6-1.7 h held).
+        real thinnest = 1e300;
+        std::string which;
+        for (const BodySpec& bs : p.bodies) {
+            real t = 1e300;
+            if (bs.shape == BodyShape::SPHERE || bs.shape == BodyShape::CYLINDER) t = 2 * bs.radius;
+            if (bs.shape == BodyShape::BOX) t = 2 * std::min({bs.half.x, bs.half.y, bs.half.z});
+            if (bs.shape == BodyShape::CYLINDER) t = std::min(t, 2 * bs.half_length);
+            if (t < thinnest) { thinnest = t; which = bs.name; }
+        }
+        if (thinnest < 1e299) {
+            const real ratio = thinnest / spec.smoothing_radius;
+            ErrorSource e;
+            e.name = "body resolution";
+            e.knob = "body size vs order_of_inacuracy";
+            e.setting = "thinnest body '" + which + "': " + fmt("%.2g kernel supports thick", ratio) +
+                        (ratio < 1.5 ? " (TOO THIN: fluid can leak through it; refine the dial)" : "");
+            e.estimate = -1;
+            e.basis = ErrorBasis::UNQUANTIFIED;
+            e.note = "no penetration guard on bodies yet: keep bodies >= ~1.5 h thick; buoyant volume is quantized to "
+                     "lattice cells (~2% at 4-5 particles across)";
+            b.sources.push_back(e);
+        }
+    }
+
     // 6b. Kernel-gradient consistency.
     {
         if (p.auto_knobs.kernel_correction) p.kernel_correction = true;

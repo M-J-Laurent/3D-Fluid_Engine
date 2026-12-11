@@ -133,6 +133,14 @@ public:
     // Tait equation of state [Pa]. Clamped at 0 only in SUMMATION mode (where
     // the free surface under-reads density); CONTINUITY allows negative pressure.
     real pressure_from_density(real density) const;
+    real pressure_from_density(real density, real rest_density) const;  // stratified: per-particle rho0
+    real density_from_pressure(real p, real rest_density) const;
+    // Rest density of the water at world height y (the stratification profile;
+    // target_density when the water is uniform).
+    real rest_density_at(real y) const;
+    // Hydrostatic gauge pressure at y of the initial still water (integrates the profile).
+    real hydrostatic_pressure_at(real y) const;
+    bool stratified() const { return !rest_profile_.empty(); }
     // Inverse Tait: the density that has pressure p.
     real density_from_pressure(real p) const;
     // Tait stiffness B = rho0 c^2 / gamma [Pa].
@@ -143,7 +151,8 @@ public:
     std::vector<Vec3> velocities;
     std::vector<real> densities;   // [kg/m^3]; a state variable in CONTINUITY mode
     std::vector<real> pressures;   // [Pa], from the last evaluation
-    std::vector<real> masses;  // per particle, to leave room for multi-fluid
+    std::vector<real> masses;
+    std::vector<real> rest_densities;  // per-particle rho0 [kg/m^3] (stratification; else all target_density)  // per particle, to leave room for multi-fluid
     std::vector<Vec3> prev_positions;  // snapshot for render interpolation
     std::vector<Vec3> xsph_velocity_correction;
     NeighborList neighbors;  // neighbor_indices / neighbor_offsets
@@ -189,6 +198,14 @@ public:
     // --- Boundary (wall) particles: static ---
     std::vector<Vec3> boundary_positions;
     std::vector<real> boundary_masses;      // effective mass m_b [kg]
+    // Stratified water: the boundary masses above follow the rest density of the
+    // fluid next to each boundary particle; these are their uniform-water values.
+    std::vector<real> boundary_base_masses;
+    // Rest volume of boundary particle b (its uniform-water mass / target_density).
+    real boundary_volume(size_t b) const {
+        return (boundary_base_masses.size() == boundary_masses.size() ? boundary_base_masses[b] : boundary_masses[b]) /
+               params_.target_density;
+    }
     std::vector<real> boundary_pressures;   // [Pa] (ADAMI: extrapolated from the fluid; future hull loads)
     std::vector<real> boundary_densities;   // [kg/m^3], from boundary_pressures
     NeighborList boundary_neighbors;        // per fluid particle: nearby boundary ids
@@ -384,6 +401,8 @@ private:
     // Pair vector a - b with the minimum-image convention (plain a - b when not periodic).
     Vec3 pv(const Vec3& a, const Vec3& b) const { return periodic_.min_image(a - b); }
     std::vector<real> anchor_R_, anchor_F_;
+    std::vector<std::pair<real, real>> rest_profile_;  // (y, rho0) sorted by y; empty = uniform
+    void build_rest_profile();
     real anchor_full_ = 0;  // Gamma of a full lattice support (Poly6, V = m / rho0)
     real tait_B_ = 0;
     real initial_surface_y_ = 0;

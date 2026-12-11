@@ -16,6 +16,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <map>
+#include <set>
+#include <tuple>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -33,22 +36,6 @@ struct Event {
     sph::Interaction it{};
     int count = 0;
 };
-
-// Interior volume consistency: median over particles away from the free
-// surface of (kernel-sum density)/(continuity density), relative to the
-// initial state. 1.00 = the water occupies the volume its density says;
-// < 1 = spread out (expanded), > 1 = packed (compressed).
-double interior_ratio(const sph::Solver& s) {
-    const auto& ns = s.near_surface();
-    std::vector<double> r;
-    for (int i = 0; i < s.num_of_particles(); ++i) {
-        if (static_cast<size_t>(i) < ns.size() && ns[i] > 0.5) continue;
-        r.push_back(s.kernel_density(i) / std::max(s.densities[i], sph::real(1)));
-    }
-    if (r.empty()) return 0;
-    std::nth_element(r.begin(), r.begin() + r.size() / 2, r.end());
-    return r[r.size() / 2];
-}
 
 // Median nearest-neighbour distance over all fluid particles (brute force; skipped
 // above 20k particles). Compared with its initial value it measures the spacing
@@ -72,6 +59,39 @@ double mean_y(const sph::Solver& s) {
     double m = 0;
     for (const auto& x : s.positions) m += x.y;
     return s.positions.empty() ? 0 : m / s.positions.size();
+}
+
+// Shape of the water, independent of the density field. Cells of the particle
+// spacing s on a grid anchored at the floor: for each (x, z) column, the water
+// fills from the floor up to the cell of its highest particle. Reports the
+// standard deviation of particle heights, the volume under that surface
+// (columns x s^3) and the fraction of those cells holding no particle (holes:
+// porous or foamy water). Meaningful at rest; splashes inflate it while moving.
+struct Shape {
+    double y_std = 0, volume = 0, holes = 0;
+};
+Shape shape(const sph::Solver& s, double floor_y, double sp) {
+    Shape r;
+    const int n = s.num_of_particles();
+    if (n == 0) return r;
+    double m = 0, m2 = 0;
+    for (const auto& x : s.positions) { m += x.y; m2 += x.y * x.y; }
+    m /= n;
+    r.y_std = std::sqrt(std::max(0.0, m2 / n - m * m));
+    std::map<std::pair<long long, long long>, long long> top;  // column -> highest cell
+    std::set<std::tuple<long long, long long, long long>> filled;
+    for (const auto& x : s.positions) {
+        const long long ix = std::llround(std::floor(x.x / sp)), iz = std::llround(std::floor(x.z / sp));
+        const long long iy = std::max(0LL, std::llround(std::floor((x.y - floor_y) / sp)));
+        auto [it, fresh] = top.emplace(std::make_pair(ix, iz), iy);
+        if (!fresh) it->second = std::max(it->second, iy);
+        filled.emplace(ix, iy, iz);
+    }
+    long long cells = 0;
+    for (const auto& [col, t] : top) cells += t + 1;
+    r.volume = cells * sp * sp * sp;
+    r.holes = cells > 0 ? 1.0 - static_cast<double>(filled.size()) / cells : 0;
+    return r;
 }
 
 }  // namespace
@@ -138,19 +158,26 @@ int main(int argc, char** argv) {
     const double dt = 1.0 / p.physics_hz;
     const sph::Vec3 lo = p.boundary_pos - p.boundary_dim * 0.5, hi = p.boundary_pos + p.boundary_dim * 0.5;
 
-    double nn0 = 0, y0 = 0;
+    double nn0 = 0, y0 = 0, vol0 = 0, floor_y = 0;
+    const double sp = solver->spec().particle_spacing;
+    {
+        double lo_y = 1e300;
+        for (const auto& x : solver->positions) lo_y = std::min(lo_y, x.y);
+        floor_y = lo_y - 0.5 * sp;  // bottom of the lowest lattice layer's cells
+    }
     auto report = [&](long long tick) {
         const sph::SimStats st = solver->compute_stats();
         const double nn = median_nn(*solver), my = mean_y(*solver);
-        if (nn0 == 0) { nn0 = nn; y0 = my; }
+        const Shape sh = shape(*solver, floor_y, sp);
+        if (nn0 == 0) { nn0 = nn; y0 = my; vol0 = sh.volume; }
         int outside = 0;
         for (const auto& x : solver->positions)
             if (!(x.x > lo.x && x.x < hi.x && x.z > lo.z && x.z < hi.z && x.y > lo.y)) ++outside;
         std::printf("tick %7lld  t=%7.2f %s  KE=%9.1f  top=%6.2f  vmax=%5.2f  outside=%d  wall_guard=%d  anchor=%d  "
-                    "rho[%.0f,%.0f]  mean_y=%+.3f  nn/nn0=%.3f  interior_volume_ratio=%.3f%s\n",
+                    "rho[%.0f,%.0f]  mean_y=%+.3f  y_std=%.3f  vol/vol0=%.3f  holes=%.2f  nn/nn0=%.3f%s\n",
                     tick, solver->time, driver->play_state == sph::RealtimeDriver::PlayState::PAUSED ? "P" : " ",
                     st.kinetic_energy, st.top_y, st.max_speed, outside, solver->last_wall_contacts, solver->last_anchor_active, st.min_density,
-                    st.max_density, my - y0, nn0 > 0 ? nn / nn0 : 0.0, interior_ratio(*solver), st.non_finite ? "  NON-FINITE" : "");
+                    st.max_density, my - y0, sh.y_std, vol0 > 0 ? sh.volume / vol0 : 0.0, sh.holes, nn0 > 0 ? nn / nn0 : 0.0, st.non_finite ? "  NON-FINITE" : "");
         std::fflush(stdout);
         return st.non_finite == 0;
     };

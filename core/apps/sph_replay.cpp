@@ -146,6 +146,8 @@ int main(int argc, char** argv) {
                 ss >> e.count;
             } else if (e.kind == "thruster") {
                 ss >> e.name >> e.thrust >> e.torque;
+            } else if (e.kind == "rpm") {
+                ss >> e.name >> e.thrust;  // the rpm
             } else if (e.kind == "tick" || e.kind == "end") {
                 continue;  // heartbeat / session end: only marks how long the session ran
             }
@@ -197,6 +199,7 @@ int main(int argc, char** argv) {
             else if (e.kind == "resume") driver->resume();
             else if (e.kind == "step") driver->step(e.count);
             else if (e.kind == "thruster") solver->set_thruster(solver->thruster_index(e.name), e.thrust, e.torque);
+            else if (e.kind == "rpm") solver->set_thruster_rpm(solver->thruster_index(e.name), e.thrust);
             else if (e.kind == "reset") {
                 const bool paused = driver->play_state == sph::RealtimeDriver::PlayState::PAUSED;
                 solver = std::make_unique<sph::Solver>(p);

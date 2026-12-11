@@ -166,3 +166,4 @@ Measurements, experiments and rejected approaches behind the current solver. The
 - Bollard (periodic 3.0 x 1.2 x 1.2 m, 14.6k particles, R 0.2 m = 3 spacings, T 10 N, averaged 2-3 s): induced 0.2232 m/s vs 0.1995 theory (+12%; the periodic row of disks blocks 9%).
 - Free box (0.4 x 0.2 x 0.2 m, neutral) + stern disk (R 0.12 m, 2 N), g = 0, 1 s: hull moved 0.050 m at 0.092 m/s; momentum hull 1.478, fluid -1.478.
 - thruster_tank.cfg (dial 26.5, R 0.45 m = 2.1 spacings, 200 N): peak speed 0.25 m/s at 4 s vs ~0.4 induced / 0.8 wake from theory.
+- Propeller (D 0.3 m, 120 rpm, K_T = 0.4 - 0.4 J, K_Q = 0.05 - 0.04 J, periodic 16x10x10, 1.5 s): bollard V_a 0.055 m/s, J 0.093, T 11.76 N vs 12.96 N at J = 0 on the curve; current 0.324 m/s: V_a 0.304 (-6%), J 0.507 (nominal 0.540), T 6.40 N.

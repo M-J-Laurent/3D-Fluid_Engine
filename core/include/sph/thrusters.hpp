@@ -18,8 +18,25 @@
 //   force and torque act on it. Without it the disk is fixed in space.
 //   thickness: total axial thickness [m] (default: the kernel support h).
 // thrust/torque are commands; change them at run time with Solver::set_thruster.
+//
+// Propeller (optional): the command becomes the shaft speed and the open-water
+// curves give thrust and torque (Fossen 2011; Carlton, Marine Propellers):
+//   T = rho n|n| D^4 K_T(J),  Q = rho n|n| D^5 K_Q(J),  J = V_a / (|n| D),
+// n = rpm / 60, D = 2 radius, V_a = advance speed (undisturbed inflow).
+//   rpm=N            shaft speed command (Solver::set_thruster_rpm at run time)
+//   kt=a,b kq=c,d    linear curves K_T = a + b J, K_Q = c + d J, or
+//   curve=FILE       measured open-water table, lines "J KT KQ" (manufacturer
+//                    or tank data; interpolated, held flat beyond the ends)
+// The disk can't sample V_a directly (its own induced flow is there): it is
+// recovered from the disk's mean relative inflow v_d by momentum theory,
+//   V_a = v_d - T / (2 rho A v_d),
+// low-pass filtered over 0.1 s. J is clamped to the
+// curve's range (>= 0). Reported: J, K_T, K_Q, shaft power 2 pi n Q and the
+// open-water efficiency J K_T / (2 pi K_Q).
 
+#include <array>
 #include <string>
+#include <vector>
 
 #include "sph/vec3.hpp"
 
@@ -34,6 +51,16 @@ struct ThrusterSpec {
     real torque = 0;     // [N m] swirl given to the fluid about +axis (reaction on the body)
     real thickness = 0;  // [m]; 0 = kernel support h
     std::string body;    // attached body name ("" = fixed in space)
+    // Propeller (see above). Active when a curve is given.
+    real rpm = 0;
+    real kt[2] = {0, 0}, kq[2] = {0, 0};  // linear curves (a + b J)
+    std::string curve_file;
+    std::vector<std::array<real, 3>> curve;  // J, KT, KQ (sorted by J)
+    bool propeller() const { return !curve.empty() || kt[0] != 0 || kt[1] != 0; }
+    // K_T and K_Q at J (table: linear interpolation, flat beyond the ends).
+    void coefficients(real J, real* KT, real* KQ) const;
+    // Range of J the curve covers (linear curves: 0 to the zero-thrust J).
+    void j_range(real* lo, real* hi) const;
 };
 
 bool parse_thruster_spec(const std::string& text, ThrusterSpec& out, std::string* err);
@@ -53,6 +80,12 @@ struct ActuatorDisk {
     real torque_applied = 0;
     real inflow = 0;        // weighted mean fluid velocity through the disk along -axis [m/s]
     int particles = 0;      // fluid particles inside the disk
+    Vec3 velocity{};        // disk velocity (moves with its body)
+    // Propeller state:
+    real advance_speed = 0;  // V_a, filtered [m/s]
+    real J = 0, KT = 0, KQ = 0;
+    real power = 0;          // shaft power 2 pi n Q [W]
+    real efficiency = 0;     // open-water J K_T / (2 pi K_Q)
 };
 
 }  // namespace sph

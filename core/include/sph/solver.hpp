@@ -246,6 +246,7 @@ public:
     void add_body_acceleration();     // gravity
     void setup_thrusters();           // thrusters_ from params (after the bodies exist)
     void apply_thrusters();           // actuator-disk forces on the fluid, reactions on bodies
+    void update_thruster_inflow(real dt);  // propellers: filtered advance speed, once per step
     void attract_repulse_particles();  // interaction force field (adds acceleration)
     Vec3 interaction_acceleration(int i) const;  // that field at fluid particle i (a body force)
     void add_wall_repulsion();  // penetration guard at the container walls (params.wall_repulsion)
@@ -273,6 +274,7 @@ public:
     const std::vector<ActuatorDisk>& thrusters() const { return thrusters_; }
     int thruster_index(const std::string& name) const;
     void set_thruster(int k, real thrust, real torque);
+    void set_thruster_rpm(int k, real rpm);  // propeller thrusters: shaft speed command
     // Mass, CoM (body frame, relative to the body's reference point) and inertia
     // about the CoM. Later calls move the CoM internally (trim weight).
     void set_body_mass_properties(int k, real mass, const Vec3& com_local, const Mat3& inertia_about_com);

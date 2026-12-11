@@ -107,6 +107,7 @@ public:
     // Actuator-disk thrusters (config `thruster = ...`): state, and run-time commands.
     Array get_thrusters() const;
     void set_thruster(const String& name, double thrust, double torque);
+    void set_thruster_rpm(const String& name, double rpm);  // propeller thrusters
     Dictionary get_probe(const String& name) const;
 
     // --- Data access (SI units) ---

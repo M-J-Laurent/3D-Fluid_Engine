@@ -2,6 +2,7 @@
 // `sph_tests <name>` runs one test (each is registered with CTest separately).
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -1127,6 +1128,78 @@ void test_thruster_drives_free_body() {
     CHECK_NEAR((s.thrusters()[0].center - body.x).length(), (t.center - x0).length(), 2e-3);
 }
 
+void test_propeller_curve_parsing() {
+    // Open-water table: interpolation between points, flat beyond the ends; and
+    // the linear form a + b J with its zero-thrust advance ratio.
+    const char* path = "propeller_curve_test.txt";
+    {
+        std::ofstream f(path);
+        f << "# J KT KQ\n0.0 0.40 0.050\n0.5 0.25 0.035\n1.0 0.05 0.015\n";
+    }
+    ThrusterSpec s;
+    std::string err;
+    CHECK(parse_thruster_spec(std::string("p 0 0 0 1 0 0 radius=0.1 rpm=600 curve=") + path, s, &err));
+    std::remove(path);
+    CHECK(s.propeller() && s.curve.size() == 3);
+    real KT = 0, KQ = 0, lo = 0, hi = 0;
+    s.coefficients(0.25, &KT, &KQ);
+    CHECK_NEAR(KT, 0.325, 1e-12);
+    CHECK_NEAR(KQ, 0.0425, 1e-12);
+    s.coefficients(2.0, &KT, &KQ);
+    CHECK_NEAR(KT, 0.05, 1e-12);
+    s.j_range(&lo, &hi);
+    CHECK(lo == 0 && hi == 1.0);
+    ThrusterSpec l;
+    CHECK(parse_thruster_spec("p 0 0 0 1 0 0 radius=0.1 rpm=600 kt=0.4,-0.4 kq=0.05,-0.04", l, &err));
+    l.coefficients(0.5, &KT, &KQ);
+    CHECK_NEAR(KT, 0.2, 1e-12);
+    CHECK_NEAR(KQ, 0.03, 1e-12);
+    l.j_range(&lo, &hi);
+    CHECK_NEAR(hi, 1.0, 1e-12);
+    ThrusterSpec back;  // round trip through the config format
+    CHECK(parse_thruster_spec(format_thruster_spec(l), back, &err));
+    CHECK(back.propeller() && back.rpm == 600 && back.kt[1] == -0.4);
+}
+
+// A propeller (D = 0.3 m, K_T = 0.4 - 0.4 J, K_Q = 0.05 - 0.04 J) at fixed rpm
+// in a fully periodic box whose water flows past it at U along -axis (the
+// propeller "advancing" at U). Returns {estimated V_a, mean current, J, thrust}.
+std::array<double, 4> propeller_in_current(double U, double rpm, double seconds) {
+    SimParams p = periodic_box_params(16, 10, 10);
+    p.characteristic_speed = 1.0;
+    ThrusterSpec t;
+    std::string err;
+    char line[256];
+    std::snprintf(line, sizeof line, "prop 0 0 0 1 0 0 radius=0.15 rpm=%g kt=0.4,-0.4 kq=0.05,-0.04", rpm);
+    if (!parse_thruster_spec(line, t, &err)) std::printf("%s\n", err.c_str());
+    p.thrusters.push_back(t);
+    Solver s(p);
+    s.generate_water();
+    for (auto& v : s.velocities) v = {-U, 0, 0};
+    RealtimeDriver d(s);
+    while (s.time < seconds - 1e-9) d.tick(1.0 / 60);
+    double mean = 0;
+    for (const auto& v : s.velocities) mean += -v.x;
+    mean /= s.num_of_particles();
+    const ActuatorDisk& a = s.thrusters()[0];
+    return {a.advance_speed, mean, a.J, a.thrust_applied};
+}
+
+void test_propeller_open_water() {
+    const double rpm = 120, n = rpm / 60, D = 0.3;
+    const double scale = 1000 * n * n * std::pow(D, 4);  // rho n^2 D^4
+    // Bollard: no current, J must come out ~0 and the thrust ~rho n^2 D^4 K_T(0).
+    const auto b = propeller_in_current(0, rpm, 1.5);
+    // Advancing at U = 0.3 m/s: J = U / (n D) = 0.5, K_T = 0.2.
+    const auto c = propeller_in_current(0.3, rpm, 1.5);
+    std::printf("  bollard: V_a %.3f m/s, J %.3f, thrust %.3f N (curve at J=0: %.3f N)\n", b[0], b[2], b[3], scale * 0.4);
+    std::printf("  current %.3f m/s: V_a %.3f m/s (%+.0f%%), J %.3f (nominal %.3f), thrust %.3f N (curve at nominal J: %.3f N)\n",
+                c[1], c[0], 100 * (c[0] / c[1] - 1), c[2], c[1] / (n * D), c[3], scale * (0.4 - 0.4 * c[1] / (n * D)));
+    CHECK(b[2] < 0.15);
+    CHECK(std::fabs(c[0] / c[1] - 1) < 0.2);
+    CHECK(c[3] < b[3]);  // advancing unloads the propeller
+}
+
 void test_integrator_orders() {
     // Each integrator must reach (about) its textbook order on a moving scene.
     // Verlet was stuck at 1.0 before velocity-dependent forces, XSPH and the
@@ -1600,6 +1673,8 @@ const TestCase kTests[] = {
     {"thruster_momentum_exact", test_thruster_momentum_exact},
     {"thruster_bollard_momentum_theory", test_thruster_bollard_momentum_theory},
     {"thruster_drives_free_body", test_thruster_drives_free_body},
+    {"propeller_curve_parsing", test_propeller_curve_parsing},
+    {"propeller_open_water", test_propeller_open_water},
     {"variable_h_neighbors", test_variable_h_neighbors},
     {"leveled_neighbors", test_leveled_neighbors},
     {"hash_extreme_positions", test_hash_extreme_positions},

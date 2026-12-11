@@ -490,6 +490,9 @@ void Solver::setup_thrusters() {
         }
         t.center = spec.center;
         t.axis = spec.axis;
+        if (t.spec.propeller() && t.spec.thrust != 0)
+            std::fprintf(stderr, "thruster '%s': propeller curve given, thrust= is ignored (rpm= commands it)\n",
+                         spec.name.c_str());
         // Weight of a fully immersed disk, rho0 * integral of the weight
         // function: raised cosine across the thickness integrates to half the
         // thickness; the radial profile (1 inside, smooth edge over one
@@ -513,6 +516,29 @@ int Solver::thruster_index(const std::string& name) const {
     return -1;
 }
 
+void Solver::set_thruster_rpm(int k, real rpm) {
+    if (k < 0 || k >= static_cast<int>(thrusters_.size())) return;
+    thrusters_[k].spec.rpm = rpm;
+}
+
+void Solver::update_thruster_inflow(real dt) {
+    // Advance speed from the disk's measured relative inflow v_d and the thrust
+    // it delivered, by momentum theory (v_d = V_a + v_i, T = 2 rho A v_i v_d):
+    //   V_a = v_d - T / (2 rho A v_d),
+    // filtered over 0.1 s (the per-step sample is noisy; the advance speed of a
+    // vehicle changes on much longer scales).
+    const real tau = 0.1;
+    const real k = std::min(real(1), dt / tau);
+    for (ActuatorDisk& t : thrusters_) {
+        if (!t.spec.propeller() || t.particles == 0) continue;
+        const real A = PI * t.spec.radius * t.spec.radius;
+        const real vd = t.inflow;
+        real va = vd;
+        if (t.thrust_applied > 0 && vd > 1e-6) va = vd - t.thrust_applied / (2 * params_.target_density * A * vd);
+        t.advance_speed += (va - t.advance_speed) * k;
+    }
+}
+
 void Solver::set_thruster(int k, real thrust, real torque) {
     if (k < 0 || k >= static_cast<int>(thrusters_.size())) return;
     thrusters_[k].spec.thrust = thrust;
@@ -534,10 +560,26 @@ void Solver::apply_thrusters() {
     std::vector<int> in;
     std::vector<real> wt;
     for (ActuatorDisk& t : thrusters_) {
+        t.velocity = Vec3{};
         if (t.body >= 0) {
             const Body& b = bodies_[t.body];
             t.center = b.x + b.R * t.local_center;
             t.axis = (b.R * t.local_axis).normalized();
+            t.velocity = b.v + cross(b.w, t.center - b.x);
+        }
+        real thrust_cmd = t.spec.thrust, torque_cmd = t.spec.torque;
+        if (t.spec.propeller()) {
+            // Open-water curves at the filtered advance ratio (see thrusters.hpp).
+            const real n = t.spec.rpm / 60, D = 2 * t.spec.radius, rho = params_.target_density;
+            real jlo = 0, jhi = 0;
+            t.spec.j_range(&jlo, &jhi);
+            t.J = std::fabs(n) > 0 ? std::clamp(t.advance_speed / (std::fabs(n) * D), jlo, jhi) : 0;
+            t.spec.coefficients(t.J, &t.KT, &t.KQ);
+            const real nn = n * std::fabs(n);
+            thrust_cmd = rho * nn * D * D * D * D * t.KT;
+            torque_cmd = rho * nn * D * D * D * D * D * t.KQ;
+            t.power = 2 * PI * std::fabs(n) * std::fabs(torque_cmd);
+            t.efficiency = t.KQ > 0 ? t.J * t.KT / (2 * PI * t.KQ) : 0;
         }
         const real R = t.spec.radius, e = 0.5 * s, th = 0.5 * t.spec.thickness;
         const real reach = std::sqrt((R + e) * (R + e) + th * th);
@@ -557,7 +599,7 @@ void Solver::apply_thrusters() {
             wt.push_back(w);
             sw += masses[i] * w;
             swr += (d - t.axis * a) * (masses[i] * w);
-            sv += masses[i] * w * velocities[i].dot(t.axis * -1);
+            sv += masses[i] * w * (velocities[i] - t.velocity).dot(t.axis * -1);  // relative to the disk
         };
         if (fluid_hash_.size() == positions.size())
             fluid_hash_.for_each_near(t.center, reach, positions, visit);
@@ -566,8 +608,8 @@ void Solver::apply_thrusters() {
         t.particles = static_cast<int>(in.size());
         t.immersion = t.full_weight > 0 ? std::min(real(1), sw / (0.9 * t.full_weight)) : 0;
         t.inflow = sw > 0 ? sv / sw : 0;
-        t.thrust_applied = t.spec.thrust * t.immersion;
-        t.torque_applied = t.spec.torque * t.immersion;
+        t.thrust_applied = thrust_cmd * t.immersion;
+        t.torque_applied = torque_cmd * t.immersion;
         if (!(sw > 0)) continue;
         // Swirl radii from the weighted centroid of the sampled particles, so
         // the tangential forces sum to exactly zero (pure torque) whatever the
@@ -833,6 +875,7 @@ void Solver::simulation_step(real dt) {
         case Integrator::RK4: step_rk4(dt); break;
     }
     finish_step();
+    if (!thrusters_.empty()) update_thruster_inflow(dt);
     if (!bodies_.empty()) update_bodies(dt);
     mr_pending_mid_ = mr_mode_ == 1;  // a sync substep is always followed by its mid substep
     active_.clear();

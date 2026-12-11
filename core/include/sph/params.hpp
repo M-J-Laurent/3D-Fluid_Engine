@@ -151,6 +151,14 @@ struct SimParams {
     // Surface tension coefficient sigma [N/m] (water/air 0.0728), CSF model
     // (Morris 2000). `auto` turns it on only when the Weber number says it matters.
     real surface_tension = 0.0728;
+    // Wetting: static contact angle [degrees] between the water surface and
+    // solids (walls and bodies), measured through the water: 0 = spreads into a
+    // film, 90 = neutral, > 90 = beads up (water on clean glass ~20, acrylic
+    // ~70, PLA ~75, PTFE ~110). Brackbill (1992) wall adhesion: near a solid a
+    // surface particle's CSF normal is turned to n_w cos(theta) + t_w sin(theta).
+    // Only acts with surface tension on. Negative = off (walls count as liquid
+    // in the colour field: wetting undefined, the pre-2026-12-10 behaviour).
+    real contact_angle = -1;
     // Kernel-gradient correction (Bonet & Lok 1999): makes pressure gradients
     // and velocity divergences exact for linear fields. Without it the Spiky
     // gradient falls ~6% short on a lattice (+3.4% over-pressure at 1 m depth).

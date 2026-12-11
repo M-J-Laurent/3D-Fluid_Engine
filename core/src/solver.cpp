@@ -1315,6 +1315,10 @@ void Solver::add_surface_tension_acceleration() {
     const bool walls = boff.size() == static_cast<size_t>(n) + 1;
     const real density_floor = params_.target_density * 0.1;
     // |grad c| below 0.1 / h_i = interior (no surface)
+    const bool contact = params_.contact_angle >= 0 && walls;
+    if (contact) contact_wall_.resize(n);
+    const real theta = std::clamp(params_.contact_angle, real(0), real(180)) * PI / 180;
+    const real cos_t = std::cos(theta), sin_t = std::sin(theta);
 
     auto grad_w = [](const KernelSet& k, const Vec3& xij, real r) { return r > 0 ? xij * (k.spiky_grad(r) / r) : Vec3{}; };
 
@@ -1327,12 +1331,53 @@ void Solver::add_surface_tension_acceleration() {
             const Vec3 xij = pv(positions[i], positions[j]);
             g += grad_w(K(i, j), xij, xij.length()) * (masses[j] / std::max(densities[j], density_floor));
         }
+        Vec3 gw{};          // wall part of the colour gradient: points toward the solid
+        real wall_fill = 0;  // fraction of the kernel filled by solid (Poly6, rest volumes)
+        real fill = masses[i] / params_.target_density * K(i, i).poly6(0);
         if (walls)
             for (int k = boff[i]; k < boff[i + 1]; ++k) {
                 const int b = bidx[k];
                 const Vec3 xib = pv(positions[i], boundary_positions[b]);
-                g += grad_w(KW(i, b), xib, xib.length()) * (boundary_masses[b] / params_.target_density);
+                const real r = xib.length();
+                const real vb = boundary_masses[b] / params_.target_density;
+                gw += grad_w(KW(i, b), xib, r) * vb;
+                const real w = vb * KW(i, b).poly6(r);
+                wall_fill += w;
+                fill += w;
             }
+        if (contact && wall_fill > 0)
+            for (int k = off[i]; k < off[i + 1]; ++k) {
+                const int j = idx[k];
+                fill += masses[j] / params_.target_density * K(i, j).poly6(pv(positions[i], positions[j]).length());
+            }
+        g += gw;
+        // Wall adhesion (Brackbill 1992): where the water surface meets a solid,
+        // the interface normal is set by the contact angle theta instead of by
+        // the colour field: n = -n_w cos(theta) + t_w sin(theta) for our inward
+        // normal (n_w = the solid's normal into the fluid, t_w = unit projection
+        // of the computed normal onto the solid's plane): a film (0) faces the
+        // solid, a non-wetting bead (180) faces away from it. Blended in smoothly by the
+        // solid's share of the kernel (0 a support away, ~0.3-0.5 at the first
+        // layer), so the curvature (divergence of the normals) bends the surface
+        // into the meniscus the angle implies. Submerged particles against a
+        // wall have no surface normal (walls count in the colour) and are untouched.
+        const real li = g.length();
+        if (contact) contact_wall_[i] = Vec3{};
+        if (contact && li >= 0.1 / smoothing_lengths[i] && gw.length_squared() > 0 && fill > 0) {
+            const real w = smoothstep(0.05, 0.25, wall_fill / fill);
+            const Vec3 n_hat = g / li;
+            const Vec3 n_w = gw / -gw.length();
+            contact_wall_[i] = n_w * w;
+            Vec3 t = n_hat - n_w * n_hat.dot(n_w);
+            const real tl = t.length();
+            if (w > 0 && tl > 1e-9) {
+                t = t / tl;
+                const Vec3 n_c = n_w * -cos_t + t * sin_t;  // inward normal: theta 0 -> toward the solid (film)
+                const Vec3 blended = n_hat * (1 - w) + n_c * w;
+                const real bl = blended.length();
+                if (bl > 1e-9) g = blended * (li / bl);
+            }
+        }
         surface_normals_[i] = g;
     }
 #pragma omp parallel for schedule(dynamic, 64)  // multirate: active particles cluster in index ranges
@@ -1356,7 +1401,21 @@ void Solver::add_surface_tension_acceleration() {
             norm += vj * K(i, j).poly6(r);
         }
         const real kappa = -div / norm;
-        accelerations[i] += ni * (2 * sigma * kappa / std::max(densities[i], density_floor));
+        Vec3 a = ni * (2 * sigma * kappa / std::max(densities[i], density_floor));
+        if (contact) {
+            // At the contact line the solid carries the normal part of the
+            // surface force (Young's balance: only the component along the solid
+            // moves the line). Without this, a non-wetting drop (theta > 90)
+            // lifted itself off the floor and gained energy even when overdamped.
+            const Vec3 cw = contact_wall_[i];  // n_w * blend weight
+            const real wl = cw.length();
+            if (wl > 0) {
+                const Vec3 n_w = cw / wl;
+                const real away = a.dot(n_w);
+                if (away > 0) a -= n_w * (away * wl);
+            }
+        }
+        accelerations[i] += a;
     }
 }
 

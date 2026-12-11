@@ -876,6 +876,66 @@ void test_periodic_channel_flow() {
     CHECK(vz < 0.1 * u_max);
 }
 
+// A water block on the floor, under weak gravity, relaxes into a spherical cap whose
+// edge angle is the contact angle: tan(theta / 2) = cap height / base radius.
+// Returns the measured angle [degrees].
+double settled_contact_angle(double theta_deg, double seconds, bool verbose) {
+    SimParams p;
+    p.order_of_inacuracy = 25.0;  // spacing ~0.067 m
+    p.boundary_dim = {2.4, 1.6, 2.4};
+    p.boundary_pos = {0, 0, 0};
+    p.fluid_dim = {0.8, 0.4, 0.8};
+    p.fluid_pos = {0, -0.6, 0};  // on the floor (y = -0.8)
+    // Weak gravity keeps a non-wetting drop on the floor (with g = 0 it bounces
+    // off: surface energy released into motion). Bond rho g R^2 / sigma ~ 0.2:
+    // the cap stays close to spherical.
+    p.gravConstant = 0.05;
+    p.auto_knobs.surface_tension = false;
+    p.surface_tension = 20;       // N/m: capillary time ~1 s at this size
+    p.dynamic_viscosity = 50;     // overdamped: creeps into equilibrium instead of bouncing
+    p.characteristic_speed = 1.0;
+    p.contact_angle = theta_deg;
+    p.calibrate_time_error = false;
+    p.max_substeps = 100000;
+    Solver s(p);
+    s.generate_water();
+    const double sp = s.spec().particle_spacing;
+    double y_floor = 1e9;
+    for (const auto& x : s.positions) y_floor = std::min(y_floor, x.y);
+    y_floor -= 0.5 * sp;  // wall surface
+    RealtimeDriver d(s);
+    for (int f = 0; f < static_cast<int>(seconds * 60); ++f) d.tick(1.0 / 60);
+    // Cap height: top of the highest particle. Base radius: horizontal extent of
+    // the particles in the first layer, from the centroid (+ half a spacing).
+    Vec3 c{};
+    for (const auto& x : s.positions) c += x;
+    c = c / s.num_of_particles();
+    double top = -1e9, base = 0;
+    for (const auto& x : s.positions) {
+        top = std::max(top, x.y + 0.5 * sp);
+        if (x.y < y_floor + sp) base = std::max(base, std::hypot(x.x - c.x, x.z - c.z) + 0.5 * sp);
+    }
+    const double hcap = top - y_floor;
+    const double measured = 2 * std::atan(hcap / base) * 180 / PI;
+    if (verbose)
+        std::printf("  theta %5.1f: cap height %.3f m, base radius %.3f m -> measured %.1f deg (KE %.3g J)\n", theta_deg,
+                    hcap, base, measured, s.compute_stats().kinetic_energy);
+    return measured;
+}
+
+void test_contact_angle_droplet() {
+    // Wetting: lower contact angles spread the water, higher ones bead it up.
+    // Measured sweep at this size (cap ~6 particles high), set -> settled:
+    // 0 -> 31, 30 -> 36, 60 -> 60, 90 -> 82, 120 -> 100, 150 -> 83, 180 -> 80.
+    // Faithful 30-90 deg; low angles limited by the one-particle film; above
+    // ~120 deg it saturates (strongly non-wetting surfaces not reproduced).
+    const double a60 = settled_contact_angle(60, 6, true);
+    const double a120 = settled_contact_angle(120, 6, true);
+    CHECK(std::fabs(a60 - 60) < 10);
+    CHECK(a120 > a60 + 25);
+    CHECK(std::fabs(a120 - 120) < 25);
+}
+
 void test_integrator_orders() {
     // Each integrator must reach (about) its textbook order on a moving scene.
     // Verlet was stuck at 1.0 before velocity-dependent forces, XSPH and the
@@ -1344,6 +1404,7 @@ const TestCase kTests[] = {
     {"periodic_translation_invariance", test_periodic_translation_invariance},
     {"periodic_still_water", test_periodic_still_water},
     {"periodic_channel_flow", test_periodic_channel_flow},
+    {"contact_angle_droplet", test_contact_angle_droplet},
     {"variable_h_neighbors", test_variable_h_neighbors},
     {"leveled_neighbors", test_leveled_neighbors},
     {"hash_extreme_positions", test_hash_extreme_positions},

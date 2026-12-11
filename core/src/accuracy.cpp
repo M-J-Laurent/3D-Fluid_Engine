@@ -346,6 +346,22 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
             e.note = "error of leaving it out ~ 1/Weber";
         }
         b.sources.push_back(e);
+        if (p.surface_tension > 0) {
+            // Wetting is a material property (no auto): it matters exactly when
+            // surface tension does (same Weber criterion), near solids.
+            ErrorSource w;
+            w.name = "wetting (contact angle)";
+            w.knob = "contact_angle";
+            w.setting = p.contact_angle >= 0 ? fmt("%.0f deg (Brackbill wall adhesion)", p.contact_angle)
+                                             : std::string("off: walls act as liquid in the colour field");
+            w.estimate = -1;
+            w.basis = ErrorBasis::UNQUANTIFIED;
+            w.note = p.contact_angle >= 0
+                         ? "measured on a 6-particle-high cap: faithful 30-90 deg (60 -> 60), 120 -> 100, saturates ~100 "
+                           "above 120; films thinner than a particle unresolved"
+                         : "wetting undefined; set the material's static contact angle";
+            b.sources.push_back(w);
+        }
     }
 
     // 8. Floating point.

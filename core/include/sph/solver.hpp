@@ -310,6 +310,7 @@ private:
     std::vector<Vec3> x0_, v0_, kx_, kv_;
     std::vector<real> rho0_, krho_;
     std::vector<Vec3> surface_normals_;  // CSF colour gradient
+    std::vector<Vec3> contact_wall_;     // wall adhesion: solid normal into the fluid x blend weight (per evaluation)
     std::vector<Mat3> kernel_correction_;
     std::vector<Vec3> shifting_velocity_;  // per fluid particle, from the last evaluate()
     // Multirate (params.multirate): active_ is empty on full substeps; on odd

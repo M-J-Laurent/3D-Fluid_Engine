@@ -122,6 +122,7 @@ const std::map<std::string, Setter>& setters() {
          auto_real_field(&SimParams::artificial_viscosity, &AutoKnobs::artificial_viscosity)},
         {"delta_sph", auto_real_field(&SimParams::delta_sph, &AutoKnobs::delta_sph)},
         {"surface_tension", auto_real_field(&SimParams::surface_tension, &AutoKnobs::surface_tension)},
+        {"contact_angle", real_field(&SimParams::contact_angle)},
         {"particle_shifting", auto_real_field(&SimParams::particle_shifting, &AutoKnobs::particle_shifting)},
         {"kernel_correction",
          [](SimParams& p, const std::string& v) {
@@ -389,6 +390,7 @@ std::string dump_params(const SimParams& p) {
       << "delta_sph = " << knob(p.auto_knobs.delta_sph, p.delta_sph) << "\n"
       << "wall_pressure = " << (p.wall_pressure == WallPressureMode::ADAMI ? "ADAMI" : "MIRROR") << "\n"
       << "surface_tension = " << knob(p.auto_knobs.surface_tension, p.surface_tension) << "\n"
+      << "contact_angle = " << fmt_real(p.contact_angle) << "\n"
       << "kernel_correction = "
       << (p.auto_knobs.kernel_correction ? "auto" : (p.kernel_correction ? "true" : "false")) << "\n"
       << "particle_shifting = " << knob(p.auto_knobs.particle_shifting, p.particle_shifting) << "\n"

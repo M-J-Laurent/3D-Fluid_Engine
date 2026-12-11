@@ -140,6 +140,16 @@ const std::map<std::string, Setter>& setters() {
              if (t == "CONTINUITY") { p.density_mode = DensityMode::CONTINUITY; p.auto_knobs.density_mode = false; return true; }
              return false;
          }},
+        {"water",
+         [](SimParams& p, const std::string& v) {
+             const std::string t = trim(v);
+             if (t == "CUSTOM") { p.water = WaterPreset::CUSTOM; return true; }
+             if (t == "FRESH") { p.water = WaterPreset::FRESH; return true; }
+             if (t == "SEA") { p.water = WaterPreset::SEA; return true; }
+             return false;
+         }},
+        {"water_temperature", real_field(&SimParams::water_temperature)},
+        {"salinity", real_field(&SimParams::salinity)},
         {"wall_pressure",
          [](SimParams& p, const std::string& v) {
              const std::string t = trim(v);
@@ -394,6 +404,9 @@ std::string dump_params(const SimParams& p) {
       << "fluid_pos = " << vec(p.fluid_pos) << "\n"
       << "target_density = " << fmt_real(p.target_density) << "\n"
       << "dynamic_viscosity = " << fmt_real(p.dynamic_viscosity) << "\n"
+      << "water = " << to_string(p.water) << "\n"
+      << "water_temperature = " << fmt_real(p.water_temperature) << "\n"
+      << "salinity = " << fmt_real(p.salinity) << "\n"
       << "speed_of_sound = " << knob(p.auto_knobs.speed_of_sound, p.speed_of_sound) << "\n"
       << "tait_gamma = " << fmt_real(p.tait_gamma) << "\n"
       << "artificial_viscosity = " << knob(p.auto_knobs.artificial_viscosity, p.artificial_viscosity) << "\n"

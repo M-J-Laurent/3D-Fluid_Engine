@@ -35,6 +35,7 @@ const char* to_string(ErrorBasis b) {
 }
 
 AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
+    apply_water_preset(p);  // rho0 and mu first: the speed of sound and viscous rules depend on them
     AccuracyBudget b;
     b.dial = p.order_of_inacuracy;
     b.spacing = spec.particle_spacing;
@@ -311,6 +312,24 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
         e.basis = ErrorBasis::UNQUANTIFIED;
         e.note = "Taylor-Green, dial 25: effective nu/real 1.33 at 0 (artificial viscosity), 1.14 at 0.05, 0.88 at "
                  "0.1 (less dissipative than water), spins the flow up at 0.5; case-dependent, scales with h";
+        b.sources.push_back(e);
+    }
+
+    {
+        ErrorSource e;
+        e.name = "water properties";
+        e.knob = "water / water_temperature / salinity";
+        e.setting = p.water == WaterPreset::CUSTOM
+                        ? fmt("CUSTOM: rho0 %.6g kg/m^3", p.target_density) + fmt(", mu %.4g Pa s", p.dynamic_viscosity)
+                        : std::string(to_string(p.water)) + fmt(" %.3g C", p.water_temperature) +
+                              (p.water == WaterPreset::SEA ? fmt(", %.3g g/kg", p.salinity) : std::string()) +
+                              fmt(": rho0 %.6g kg/m^3", p.target_density) + fmt(", mu %.4g Pa s", p.dynamic_viscosity);
+        e.estimate = p.water == WaterPreset::CUSTOM ? -1 : 0.001;
+        e.basis = p.water == WaterPreset::CUSTOM ? ErrorBasis::UNQUANTIFIED : ErrorBasis::PROVISIONAL;
+        e.note = p.water == WaterPreset::CUSTOM
+                     ? "values as given in the config"
+                     : "secondary-source tables (Engineering ToolBox, 3-4 digits): ~0.1% density, ~1-3% viscosity; "
+                       "salinity blended linearly; use ITTC/IAPWS values for calibrated work";
         b.sources.push_back(e);
     }
 

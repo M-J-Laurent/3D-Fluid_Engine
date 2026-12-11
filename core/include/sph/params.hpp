@@ -12,6 +12,7 @@
 #include "sph/bodies.hpp"
 #include "sph/probes.hpp"
 #include "sph/thrusters.hpp"
+#include "sph/water.hpp"
 #include "sph/vec3.hpp"
 
 namespace sph {
@@ -130,6 +131,12 @@ struct SimParams {
     // --- Fluid model (defaults: fresh water at ~20 C) ---
     real target_density = 1000;        // rest density rho0 [kg/m^3]
     real dynamic_viscosity = 1.0e-3;   // mu [Pa*s]
+    // Water preset (water.hpp): FRESH or SEA set target_density and
+    // dynamic_viscosity from water_temperature [C] and salinity [g/kg, SEA];
+    // CUSTOM (default) uses the two values above as given.
+    WaterPreset water = WaterPreset::CUSTOM;
+    real water_temperature = 15;
+    real salinity = 35;
     // Weakly-compressible equation of state (Tait): p = B((rho/rho0)^gamma - 1),
     // B = rho0 c^2 / gamma. Real water has c ~ 1480 m/s. A lower c keeps the
     // time step large; density error is roughly (v_max/c)^2, so c >= 10*v_max

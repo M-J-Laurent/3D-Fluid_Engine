@@ -1299,6 +1299,31 @@ void test_sph_vehicle_rpm_reaches_disk() {
     CHECK(a.thrust_applied > 0 && s.bodies()[0].v.x > 0);
 }
 
+void test_water_presets() {
+    // Table points come back exactly; in between, density is linear and
+    // viscosity log-linear in temperature; salinity blends fresh -> 35 g/kg.
+    WaterProperties w = water_properties(20, 0);
+    CHECK_NEAR(w.density, 998.21, 1e-9);
+    CHECK_NEAR(w.viscosity, 1.0016e-3, 1e-12);
+    w = water_properties(15, 35);
+    CHECK_NEAR(w.density, 1026, 1e-9);
+    CHECK_NEAR(w.viscosity, 1.22e-3, 1e-12);
+    const WaterProperties half = water_properties(15, 17.5), fresh = water_properties(15, 0);
+    CHECK_NEAR(half.density, 0.5 * (fresh.density + 1026), 1e-9);
+    const double v5 = water_properties(5, 0).viscosity;  // between the 0.01 and 10 C rows, log-linear
+    CHECK(v5 < 1.7914e-3 && v5 > 1.3060e-3 && v5 < 0.5 * (1.7914e-3 + 1.3060e-3));
+    CHECK(water_properties(5, 35).density > water_properties(25, 35).density);  // colder = denser
+    // The preset reaches the solver (and the accuracy balance that sizes c).
+    SimParams p = dam_break_params();
+    std::string err;
+    CHECK(set_param(p, "water", "SEA", &err) && set_param(p, "water_temperature", "10", &err));
+    Solver s(p);
+    std::printf("  SEA 10 C: rho0 %.2f kg/m^3, mu %.4g Pa s; FRESH 20 C: %.2f, %.4g\n", s.params().target_density,
+                s.params().dynamic_viscosity, water_properties(20, 0).density, water_properties(20, 0).viscosity);
+    CHECK_NEAR(s.params().target_density, 1027, 1e-9);
+    CHECK_NEAR(s.params().dynamic_viscosity, 1.41e-3, 1e-12);
+}
+
 void test_integrator_orders() {
     // Each integrator must reach (about) its textbook order on a moving scene.
     // Verlet was stuck at 1.0 before velocity-dependent forces, XSPH and the
@@ -1776,6 +1801,7 @@ const TestCase kTests[] = {
     {"propeller_open_water", test_propeller_open_water},
     {"vehicle_propeller_rpm", test_vehicle_propeller_rpm},
     {"sph_vehicle_rpm_reaches_disk", test_sph_vehicle_rpm_reaches_disk},
+    {"water_presets", test_water_presets},
     {"variable_h_neighbors", test_variable_h_neighbors},
     {"leveled_neighbors", test_leveled_neighbors},
     {"hash_extreme_positions", test_hash_extreme_positions},

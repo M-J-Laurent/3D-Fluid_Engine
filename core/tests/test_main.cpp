@@ -1,4 +1,4 @@
-﻿// Core test suite. Dependency-free: `sph_tests` runs everything and
+// Core test suite. Dependency-free: `sph_tests` runs everything and
 // `sph_tests <name>` runs one test (each is registered with CTest separately).
 
 #include <algorithm>
@@ -740,6 +740,142 @@ void test_wall_backstop_idle() {
     CHECK(s.total_clamp_hits == 0);
 }
 
+// A tank periodic along x and z: a 6 x 6 spacing patch of an infinite layer.
+SimParams periodic_params(int depth_cells) {
+    SimParams p;
+    p.order_of_inacuracy = 25.0;  // spacing ~0.067 m, h ~0.165 m
+    const double s = FluidSpec::water(p.order_of_inacuracy, p.smoothing_rad_mult).particle_spacing;
+    const double r = FluidSpec::water(p.order_of_inacuracy, p.smoothing_rad_mult).inacurate_radius;
+    const int cells = 6;  // period 6 s = 0.40 m > 2 h
+    const double w = (cells - 1) * s + 2 * r + 1e-6;  // lattice_extent gives cells points
+    p.boundary_dim = {w, 1.0, w};
+    p.boundary_pos = {0, 0, 0};
+    p.fluid_dim = {w, depth_cells * s + 1e-6, w};
+    p.fluid_pos = {0, -0.5 + r - 0.5 * s + 0.5 * depth_cells * s, 0};
+    p.periodic_x = p.periodic_z = true;
+    p.max_substeps = 100000;
+    return p;
+}
+
+void test_periodic_translation_invariance() {
+    // Shifting every fluid particle by whole lattice cells along a periodic axis
+    // (wrapping around) maps the system onto itself, floor included: every
+    // particle must feel the same force. Catches any pair that misses the
+    // minimum image or any neighbour missed across a face.
+    SimParams p = periodic_params(5);
+    p.body_force = {0.5, 0, 0.3};
+    Solver s(p);
+    s.generate_water();
+    CHECK(s.periodicity().length[0] > 0 && s.periodicity().length[2] > 0);
+    RealtimeDriver d(s);
+    for (int f = 0; f < 20; ++f) d.tick(1.0 / 60);  // a flowing, disordered state
+    s.evaluate();
+    std::vector<Vec3> a0(s.num_of_particles());
+    std::vector<real> r0(s.num_of_particles());
+    for (int i = 0; i < s.num_of_particles(); ++i) {
+        a0[s.particle_ids[i]] = s.accelerations[i];
+        r0[s.particle_ids[i]] = s.density_rates[i];
+    }
+    const double sp = s.spec().particle_spacing;
+    for (auto& x : s.positions) x = s.periodicity().wrap(x + Vec3{3 * sp, 0, 2 * sp});
+    s.evaluate();
+    double worst = 0, scale = 0, worst_rate = 0;
+    for (int i = 0; i < s.num_of_particles(); ++i) {
+        const uint32_t id = s.particle_ids[i];
+        worst = std::max(worst, (s.accelerations[i] - a0[id]).length());
+        worst_rate = std::max(worst_rate, std::fabs(s.density_rates[i] - r0[id]));
+        scale = std::max(scale, a0[id].length());
+    }
+    std::printf("  %d particles, period %.3f x %.3f m: max force change after the shift %.3g m/s^2 (of %.3g), "
+                "density rate %.3g\n",
+                s.num_of_particles(), s.periodicity().length[0], s.periodicity().length[2], worst, scale, worst_rate);
+    CHECK(worst < 1e-8 * std::max(scale, 1.0));
+    CHECK(worst_rate < 1e-6);
+}
+
+void test_periodic_still_water() {
+    // Periodic still water: stays still, nothing escapes, every particle stays
+    // in the period, and the wall safety nets are idle.
+    SimParams p = periodic_params(6);
+    Solver s(p);
+    s.generate_water();
+    RealtimeDriver d(s);
+    for (int f = 0; f < 120; ++f) d.tick(1.0 / 60);
+    const SimStats st = s.compute_stats();
+    const Periodicity& per = s.periodicity();
+    int outside = 0;
+    for (const auto& x : s.positions)
+        for (int a : {0, 2})
+            if (x[a] < per.lo[a] || x[a] >= per.lo[a] + per.length[a]) ++outside;
+    std::printf("  2 s: KE %.3g J, max speed %.3g m/s, outside the period %d, backstop %lld, wall guard %d\n",
+                st.kinetic_energy, st.max_speed, outside, s.total_backstop_hits, s.last_wall_contacts);
+    CHECK(outside == 0);
+    CHECK(s.total_backstop_hits == 0);
+    CHECK(st.max_speed < 0.05);
+}
+
+void test_periodic_channel_flow() {
+    // Open-channel flow: an infinite layer of depth H on a no-slip floor,
+    // driven along x by a body force f (periodic x and z, free surface on top).
+    // Steady laminar solution: u(y) = f / (2 nu) * y (2H - y), y from the wall.
+    // Checks the profile's SHAPE; the fitted amplitude gives the effective
+    // viscosity, real plus artificial (printed: what roadmap item 7 measures).
+    SimParams p = periodic_params(6);
+    p.dynamic_viscosity = 50;  // nu = 0.05 m^2/s: laminar, steady within a few s
+    const double nu = p.dynamic_viscosity / p.target_density;
+    p.body_force = {0.03, 0, 0};
+    Solver s(p);
+    s.generate_water();
+    const double sp = s.spec().particle_spacing;
+    double y_lo = 1e9, y_hi = -1e9;
+    for (const auto& x : s.positions) {
+        y_lo = std::min(y_lo, x.y);
+        y_hi = std::max(y_hi, x.y);
+    }
+    const double y_wall = y_lo - 0.5 * sp, H = y_hi + 0.5 * sp - y_wall;
+    RealtimeDriver d(s);
+    for (int f = 0; f < 360; ++f) d.tick(1.0 / 60);  // 6 s ~ 6 slowest-mode decay times
+    // Fit u = A phi(y), phi = y (2H - y), then the RMS misfit relative to u_max.
+    double num = 0, den = 0;
+    for (int i = 0; i < s.num_of_particles(); ++i) {
+        const double y = s.positions[i].y - y_wall, phi = y * (2 * H - y);
+        num += s.velocities[i].x * phi;
+        den += phi * phi;
+    }
+    const double A = num / den, u_max = A * H * H;
+    double mis = 0, vz = 0;
+    for (int i = 0; i < s.num_of_particles(); ++i) {
+        const double y = s.positions[i].y - y_wall;
+        mis += std::pow(s.velocities[i].x - A * y * (2 * H - y), 2);
+        vz += s.velocities[i].z * s.velocities[i].z;
+    }
+    mis = std::sqrt(mis / s.num_of_particles()) / u_max;
+    vz = std::sqrt(vz / s.num_of_particles());  // RMS cross-flow velocity (particle noise)
+    {
+        std::vector<double> su(64, 0), sy(64, 0);
+        std::vector<int> cnt(64, 0);
+        for (int i = 0; i < s.num_of_particles(); ++i) {
+            const double y = s.positions[i].y - y_wall;
+            const int k = std::clamp(static_cast<int>(y / sp), 0, 63);
+            su[k] += s.velocities[i].x;
+            sy[k] += y;
+            ++cnt[k];
+        }
+        for (int k = 0; k < 64; ++k)
+            if (cnt[k])
+                std::printf("    layer y=%.3f  u=%.4f  analytic(real nu)=%.4f  n=%d\n", sy[k] / cnt[k], su[k] / cnt[k],
+                            p.body_force.x / (2 * nu) * (sy[k] / cnt[k]) * (2 * H - sy[k] / cnt[k]), cnt[k]);
+    }
+    const double nu_eff = p.body_force.x / (2 * A);
+    std::printf("  depth %.3f m: u_max %.4f m/s (analytic with real nu %.4f); profile misfit %.1f%% of u_max; "
+                "effective nu %.4f = %.2f x real (artificial viscosity adds the rest); RMS |w| %.2g\n",
+                H, u_max, p.body_force.x * H * H / (2 * nu), 100 * mis, nu_eff, nu_eff / nu, vz);
+    CHECK(u_max > 0);
+    CHECK(mis < 0.10);
+    CHECK(nu_eff > 0.9 * nu);  // can't be less viscous than the real fluid
+    CHECK(vz < 0.1 * u_max);
+}
+
 void test_integrator_orders() {
     // Each integrator must reach (about) its textbook order on a moving scene.
     // Verlet was stuck at 1.0 before velocity-dependent forces, XSPH and the
@@ -1205,6 +1341,9 @@ const TestCase kTests[] = {
     {"surface_tension_laplace", test_surface_tension_laplace},
     {"wall_backstop_idle", test_wall_backstop_idle},
     {"integrator_orders", test_integrator_orders},
+    {"periodic_translation_invariance", test_periodic_translation_invariance},
+    {"periodic_still_water", test_periodic_still_water},
+    {"periodic_channel_flow", test_periodic_channel_flow},
     {"variable_h_neighbors", test_variable_h_neighbors},
     {"leveled_neighbors", test_leveled_neighbors},
     {"hash_extreme_positions", test_hash_extreme_positions},

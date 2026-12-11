@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "sph/periodic.hpp"
 #include "sph/vec3.hpp"
 
 namespace sph {
@@ -64,6 +65,11 @@ public:
     real cell_size() const { return cell_size_; }
     size_t size() const { return particle_cell_.size(); }
 
+    // Periodic boundaries: queries also search the periodic images of the query
+    // point, and distances use the minimum image. Kept across build() calls.
+    void set_periodicity(const Periodicity& p) { periodic_ = p; }
+    const Periodicity& periodicity() const { return periodic_; }
+
     // f(j) for every particle exactly in cell c.
     template <typename F>
     void for_each_in_cell(const Int3& c, F&& f) const {
@@ -78,6 +84,17 @@ public:
     // f(j) for every particle with |x_j - p| < radius (any radius).
     template <typename F>
     void for_each_near(const Vec3& p, real radius, const std::vector<Vec3>& positions, F&& f) const {
+        if (!periodic_.any()) {
+            for_each_near_direct(p, radius, positions, f);
+            return;
+        }
+        // Each partner is found at most once: the domain is longer than two
+        // search radii (Solver checks), so only one image of p can reach it.
+        periodic_.for_each_image(p, radius, [&](const Vec3& q) { for_each_near_direct(q, radius, positions, f); });
+    }
+
+    template <typename F>
+    void for_each_near_direct(const Vec3& p, real radius, const std::vector<Vec3>& positions, F&& f) const {
         const real r2 = radius * radius;
         const Int3 lo = cell_of(p - Vec3{radius, radius, radius});
         const Int3 hi = cell_of(p + Vec3{radius, radius, radius});
@@ -183,6 +200,7 @@ private:
     }
 
     real cell_size_ = 1;
+    Periodicity periodic_;
     real inv_cell_size_ = 1;
     uint32_t table_mask_ = 0;
     std::vector<Int3> particle_cell_;    // per particle index

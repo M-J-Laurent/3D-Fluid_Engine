@@ -268,6 +268,19 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
         b.sources.push_back(e);
     }
 
+    if (p.periodic_x || p.periodic_z) {
+        ErrorSource e;
+        e.name = "periodic boundaries";
+        e.knob = "periodic_x / periodic_z";
+        e.setting = std::string("periodic along") + (p.periodic_x ? " x" : "") + (p.periodic_z ? " z" : "") +
+                    (p.max_refine_level > 0 ? " (IGNORED: not with adaptive resolution)" : "");
+        e.estimate = 0;
+        e.basis = ErrorBasis::THEORY;
+        e.note = "exact (minimum-image pairs) while the period exceeds 2 h; it models an infinitely repeating "
+                 "domain, so disturbances that wrap around (wakes) re-enter: make the period long enough";
+        b.sources.push_back(e);
+    }
+
     // 6b. Kernel-gradient consistency.
     {
         if (p.auto_knobs.kernel_correction) p.kernel_correction = true;

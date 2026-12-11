@@ -209,6 +209,9 @@ const std::map<std::string, Setter>& setters() {
         {"characteristic_speed", real_field(&SimParams::characteristic_speed)},
         {"interactive", bool_field(&SimParams::interactive)},
         {"wall_repulsion", bool_field(&SimParams::wall_repulsion)},
+        {"periodic_x", bool_field(&SimParams::periodic_x)},
+        {"periodic_z", bool_field(&SimParams::periodic_z)},
+        {"body_force", vec_field(&SimParams::body_force)},
         {"volume_anchor", auto_real_field(&SimParams::volume_anchor, &AutoKnobs::volume_anchor)},
         {"error_spatial_coeff", model_field(&ErrorModelParams::spatial_coeff)},
         {"error_spatial_order", model_field(&ErrorModelParams::spatial_order)},
@@ -404,6 +407,9 @@ std::string dump_params(const SimParams& p) {
       << "characteristic_speed = " << fmt_real(p.characteristic_speed) << "\n"
       << "interactive = " << (p.interactive ? "true" : "false") << "\n"
       << "wall_repulsion = " << (p.wall_repulsion ? "true" : "false") << "\n"
+      << "periodic_x = " << (p.periodic_x ? "true" : "false") << "\n"
+      << "periodic_z = " << (p.periodic_z ? "true" : "false") << "\n"
+      << "body_force = " << vec(p.body_force) << "\n"
       << "volume_anchor = " << knob(p.auto_knobs.volume_anchor, p.volume_anchor) << "\n"
       << "error_spatial_coeff = " << fmt_real(p.error_model.spatial_coeff) << "\n"
       << "error_spatial_order = " << fmt_real(p.error_model.spatial_order) << "\n"

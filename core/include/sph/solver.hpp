@@ -160,6 +160,7 @@ public:
     // one base h of a refinement region's edge (smooth in space).
     real target_smoothing_length(int i) const;
     real spacing_of_level(int k) const { return spec_.particle_spacing / (1 << k); }
+    const Periodicity& periodicity() const { return periodic_; }
     // Finest h among the particles (sets the CFL time step).
     real min_smoothing_length() const;
     // Split/merge + smoothing-length relaxation (start of each step when
@@ -247,6 +248,7 @@ public:
     void add_wall_repulsion();  // penetration guard at the container walls (params.wall_repulsion)
     void compute_density_rates();     // continuity + delta-SPH (+ volume anchor)
     void build_volume_anchor_table();  // kernel fill F(R) of a half-space lattice (volume anchor)
+    void configure_periodicity();      // periodic_ from params.periodic_x/z and the fluid lattice
     void compute_kernel_correction();  // L_i matrices (Bonet & Lok); identity when off
     // Per-particle correction matrix from the last evaluate() (identity = none).
     const std::vector<Mat3>& kernel_correction() const { return kernel_correction_; }
@@ -330,6 +332,7 @@ private:
     std::vector<Body> bodies_;
     std::vector<int16_t> boundary_body_;
     std::vector<Vec3> boundary_velocities_;  // wall 0; body: rigid velocity
+    std::vector<Vec3> boundary_noslip_velocities_;  // 2 v_w - Shepard fluid velocity (Adami no-slip), per evaluation
     std::vector<Vec3> boundary_accels_;      // wall 0; body: rigid acceleration (ADAMI)
     std::vector<Vec3> body_tls_;             // per thread x body x {F_pressure, F_viscous, torque}
     bool boundary_moved_ = false;
@@ -364,6 +367,10 @@ private:
     real particle_mass_ = 0;
     // Volume anchor table: normalized first moment R (ascending) -> kernel fill
     // F = Gamma / Gamma_full, from a lattice cut by a flat free surface.
+    // Periodic boundaries (params.periodic_x / periodic_z): domain and minimum image.
+    Periodicity periodic_;
+    // Pair vector a - b with the minimum-image convention (plain a - b when not periodic).
+    Vec3 pv(const Vec3& a, const Vec3& b) const { return periodic_.min_image(a - b); }
     std::vector<real> anchor_R_, anchor_F_;
     real anchor_full_ = 0;  // Gamma of a full lattice support (Poly6, V = m / rho0)
     real tait_B_ = 0;

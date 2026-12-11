@@ -217,6 +217,16 @@ struct SimParams {
     // spacing from the wall surface (its rest layer sits at 0.5), so still water
     // and the calibrations are untouched. Smooth and position-only (conservative).
     bool wall_repulsion = true;
+    // Periodic boundaries (currents past a fixed hull, channel flows): the
+    // container has no walls on these faces; a particle leaving one face re-enters
+    // at the other, and pairs use the minimum image. The period is the fluid
+    // lattice length along the axis (whole lattice cells). Not with adaptive
+    // resolution yet. Bodies must not cross a periodic face.
+    bool periodic_x = false;
+    bool periodic_z = false;
+    // Extra uniform body force per unit mass [m/s^2] on the fluid, added to
+    // gravity (drives periodic flows: a channel current, Poiseuille).
+    Vec3 body_force{0, 0, 0};
     // Truncation-aware volume anchor (CONTINUITY only). Continuity density is
     // the time integral of the kernel sum, so every particle carries a fixed
     // offset rho - sum_j m_j W_ij: zero inside the fluid, the kernel deficit at

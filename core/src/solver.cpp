@@ -70,6 +70,39 @@ Solver::Solver(const SimParams& params)
     params_.max_refine_level = std::clamp(params_.max_refine_level, 0, kMaxRefineLevel);
     adaptive_ = params_.max_refine_level > 0;
     build_volume_anchor_table();
+    configure_periodicity();
+}
+
+void Solver::configure_periodicity() {
+    // The period along a periodic axis is the fluid lattice length, (n + 1)
+    // spacings starting half a spacing before the first lattice point, so the
+    // lattice tiles the period exactly (particles per m^3 stays 1/V across the
+    // face). Exact while no support reaches its own image: L > 2 h.
+    periodic_ = Periodicity{};
+    const bool want[3] = {params_.periodic_x, false, params_.periodic_z};
+    if (want[0] || want[2]) {
+        if (adaptive_) {
+            std::fprintf(stderr, "periodic boundaries are not supported with adaptive resolution yet: ignored\n");
+        } else {
+            const real s = spec_.particle_spacing;
+            const Vec3 o = lattice_origin();
+            long long n[3];
+            lattice_extent(n);
+            for (int a = 0; a < 3; a += 2) {
+                if (!want[a]) continue;
+                const real L = (n[a] + 1) * s;
+                if (!(L > 2 * spec_.smoothing_radius * (1 + 1e-9))) {
+                    std::fprintf(stderr, "periodic along %s ignored: period %.3g m is not longer than 2 h = %.3g m\n",
+                                 a == 0 ? "x" : "z", L, 2 * spec_.smoothing_radius);
+                    continue;
+                }
+                periodic_.lo[a] = o[a] - 0.5 * s;
+                periodic_.length[a] = L;
+            }
+        }
+    }
+    fluid_hash_.set_periodicity(periodic_);
+    boundary_hash_.set_periodicity(periodic_);
 }
 
 void Solver::build_volume_anchor_table() {
@@ -254,6 +287,7 @@ void Solver::clear_boundary() {
     boundary_neighbors = {};
     wall_fluid_neighbors = {};
     boundary_hash_ = SpatialHash{};
+    boundary_hash_.set_periodicity(periodic_);
     bodies_.clear();
     boundary_body_.clear();
     boundary_velocities_.clear();
@@ -507,9 +541,12 @@ void Solver::build_container_walls(int layers) {
     std::vector<uint8_t> levels_tmp;
     // Wall lattice points continue the fluid lattice outward: floor below
     // index 0 in y, side walls outside [0, n] in x and z, up to the box top.
-    for (long long ix = -layers; ix <= n[0] + layers; ++ix)
+    // Periodic axes have no walls on their faces: the floor (and the other
+    // walls) just span the period, and pairs across the face use the image.
+    const long long px = periodic_.length[0] > 0 ? 0 : layers, pz = periodic_.length[2] > 0 ? 0 : layers;
+    for (long long ix = -px; ix <= n[0] + px; ++ix)
         for (long long iy = -layers; iy <= n[1]; ++iy)
-            for (long long iz = -layers; iz <= n[2] + layers; ++iz) {
+            for (long long iz = -pz; iz <= n[2] + pz; ++iz) {
                 const bool inside = ix >= 0 && ix <= n[0] && iy >= 0 && iz >= 0 && iz <= n[2];
                 if (inside) continue;
                 const Vec3 x = o + Vec3{ix * s, iy * s, iz * s};
@@ -837,6 +874,14 @@ void Solver::finish_step() {
     for (int i = 0; i < n; ++i) {
         if (velocities[i].length_squared() > lim * lim) ++clamped;
         if (handle_bounds(i)) ++bounced;  // backstop only; walls are boundary particles
+        if (periodic_.any()) {
+            // Leaving through a periodic face = re-entering at the other one. An
+            // exact symmetry of the equations (pairs use the minimum image), so
+            // unlike the backstop it doesn't touch the integration order.
+            const Vec3 w = periodic_.wrap(positions[i]);
+            prev_positions[i] += w - positions[i];  // keep the render interpolation continuous
+            positions[i] = w;
+        }
     }
     clamp_velocities();
     last_clamp_hits = clamped;
@@ -898,12 +943,12 @@ void Solver::compute_densities() {
         const Vec3 pi = positions[i];
         for (int k = off[i]; k < off[i + 1]; ++k) {
             int j = idx[k];
-            rho += masses[j] * K(i, j).poly6(distance(pi, positions[j]));
+            rho += masses[j] * K(i, j).poly6(pv(pi, positions[j]).length());
         }
         if (boff.size() == static_cast<size_t>(n) + 1)
             for (int k = boff[i]; k < boff[i + 1]; ++k) {
                 int b = bidx[k];
-                rho += boundary_masses[b] * KW(i, b).poly6(distance(pi, boundary_positions[b]));
+                rho += boundary_masses[b] * KW(i, b).poly6(pv(pi, boundary_positions[b]).length());
             }
         densities[i] = rho;
         pressures[i] = pressure_from_density(rho);
@@ -932,7 +977,11 @@ void Solver::compute_wall_pressures() {
     if (nb == 0) return;
     boundary_pressures.resize(nb, 0);
     boundary_densities.resize(nb, params_.target_density);
-    if (params_.wall_pressure == WallPressureMode::MIRROR) return;  // mirrored per pair in the force loop
+    boundary_noslip_velocities_.resize(nb);
+    if (params_.wall_pressure == WallPressureMode::MIRROR) {  // mirrored per pair in the force loop
+        for (size_t b = 0; b < nb; ++b) boundary_noslip_velocities_[b] = boundary_velocities_[b];
+        return;
+    }
 
     // Adami et al. (2012): Shepard-extrapolate the fluid pressure onto each wall
     // particle, plus the hydrostatic part the fluid would have at the wall:
@@ -956,7 +1005,7 @@ void Solver::compute_wall_pressures() {
                                    wall_fluid_neighbors);
     const auto& idx = wall_fluid_neighbors.neighbor_indices;
     const auto& off = wall_fluid_neighbors.neighbor_offsets;
-    const Vec3 g{0, -params_.gravConstant, 0};
+    const Vec3 g = Vec3{0, -params_.gravConstant, 0} + params_.body_force;  // every uniform body force
     const bool clamp = params_.density_mode == DensityMode::SUMMATION;
     // Every body force on the fluid belongs in the hydrostatic term, not only
     // gravity: the interact field reaches ~8 g, and with g alone the walls held
@@ -968,15 +1017,16 @@ void Solver::compute_wall_pressures() {
     for (int b = 0; b < nbi; ++b) {
         if (wmask && !(*wmask)[b]) continue;
         real sw = 0, sp = 0, sf = 0;
-        Vec3 srx{};
+        Vec3 srx{}, sv{};
         const Vec3 xb = boundary_positions[b];
         for (int k = off[b]; k < off[b + 1]; ++k) {
             const int f = idx[k];
-            const real w = KW(f, b).poly6(distance(xb, positions[f]));
+            const real w = KW(f, b).poly6(pv(xb, positions[f]).length());
             sw += w;
             sp += pressures[f] * w;
-            srx += (xb - positions[f]) * (densities[f] * w);
-            if (field) sf += interaction_acceleration(f).dot(xb - positions[f]) * (densities[f] * w);
+            sv += velocities[f] * w;
+            srx += pv(xb, positions[f]) * (densities[f] * w);
+            if (field) sf += interaction_acceleration(f).dot(pv(xb, positions[f])) * (densities[f] * w);
         }
         // Moving body particles: (g - a_b) instead of g (Adami 2012).
         const Vec3 gb = boundary_accels_.empty() ? g : g - boundary_accels_[b];
@@ -984,6 +1034,14 @@ void Solver::compute_wall_pressures() {
         if (clamp) p = std::max(p, real(0));
         boundary_pressures[b] = p;
         boundary_densities[b] = density_from_pressure(p);
+        // No-slip (Adami et al. 2012): the wall particle carries the fluid
+        // velocity mirrored through the wall velocity, 2 v_w - v~ (v~ = Shepard
+        // fluid velocity at it), so the viscous term sees the shear profile
+        // continue into the wall and zero relative velocity lands ON the wall
+        // surface. With v_w itself the first layers slipped (open-channel flow:
+        // bottom layer at 5x the analytic speed).
+        const Vec3 vw = boundary_velocities_.empty() ? Vec3{} : boundary_velocities_[b];
+        boundary_noslip_velocities_[b] = sw > 0 ? vw * 2 - sv / sw : vw;
     }
 }
 
@@ -1044,7 +1102,7 @@ void Solver::add_pressure_acceleration() {
         real beta_used = 0;
         for (int kk = off[i]; kk < off[i + 1]; ++kk) {
             const int j = idx[kk];
-            const Vec3 diff = positions[j] - pi;
+            const Vec3 diff = pv(positions[j], pi);
             const real d = diff.length();
             const real d_safe = std::max(d, h * 0.01);
             const Vec3 direction = d > 0.0001 ? diff / d : coincident_direction(i, j, step);
@@ -1061,7 +1119,7 @@ void Solver::add_pressure_acceleration() {
         if (boff.size() == static_cast<size_t>(n) + 1)
             for (int kk = boff[i]; kk < boff[i + 1]; ++kk) {
                 const int b = bidx[kk];
-                const Vec3 diff = boundary_positions[b] - pi;
+                const Vec3 diff = pv(boundary_positions[b], pi);
                 const real d = diff.length();
                 const real d_safe = std::max(d, h * 0.01);
                 const Vec3 direction = d > 0.0001 ? diff / d : Vec3{0, 1, 0};
@@ -1089,7 +1147,7 @@ void Solver::add_pressure_acceleration() {
             for (int kk = off[i]; kk < off[i + 1]; ++kk) {
                 const int j = idx[kk];
                 const real w = masses[j] / std::max(densities[j], density_floor) *
-                               K(i, j).poly6(distance(pi, positions[j]));
+                               K(i, j).poly6(pv(pi, positions[j]).length());
                 spread += w * std::abs(smoothing_lengths[j] - smoothing_lengths[i]);
                 weight += w;
             }
@@ -1100,7 +1158,7 @@ void Solver::add_pressure_acceleration() {
                 for (int kk = boff[i]; kk < boff[i + 1]; ++kk) {
                     const int b = bidx[kk];
                     const real w = boundary_masses[b] / params_.target_density *
-                                   KW(i, b).poly6(distance(pi, boundary_positions[b]));
+                                   KW(i, b).poly6(pv(pi, boundary_positions[b]).length());
                     spread += w * std::abs(boundary_h_[b] - smoothing_lengths[i]);
                     weight += w;
                 }
@@ -1116,14 +1174,14 @@ void Solver::add_pressure_acceleration() {
                 Vec3 sum{};
                 for (int kk = off[i]; kk < off[i + 1]; ++kk) {
                     const int j = idx[kk];
-                    const Vec3 xij = pi - positions[j];
+                    const Vec3 xij = pv(pi, positions[j]);
                     sum += grad_w(K(i, j), xij, xij.length()) *
                            (masses[j] / std::max(densities[j], density_floor) * (pressures[j] - pressures[i]));
                 }
                 if (adami && boff.size() == static_cast<size_t>(n) + 1)
                     for (int kk = boff[i]; kk < boff[i + 1]; ++kk) {
                         const int b = bidx[kk];
-                        const Vec3 xib = pi - boundary_positions[b];
+                        const Vec3 xib = pv(pi, boundary_positions[b]);
                         const Vec3 t = grad_w(KW(i, b), xib, xib.length()) *
                                        (boundary_masses[b] / std::max(boundary_densities[b], density_floor) *
                                         (boundary_pressures[b] - pressures[i]));
@@ -1202,7 +1260,7 @@ void Solver::add_viscous_acceleration() {
         for (int k = off[i]; k < off[i + 1]; ++k) {
             const int j = idx[k];
             const real dj = std::max(densities[j], density_floor);
-            const Vec3 xij = pi - positions[j];
+            const Vec3 xij = pv(pi, positions[j]);
             const real r = xij.length();
             force += (velocities[j] - vi) * (masses[j] / dj * K(i, j).visc_laplacian(r));
             if (alpha > 0) art_accel += monaghan(K(i, j), xij, vi - velocities[j], r, masses[j], 0.5 * (di + dj));
@@ -1210,10 +1268,13 @@ void Solver::add_viscous_acceleration() {
         if (walls)
             for (int k = boff[i]; k < boff[i + 1]; ++k) {  // no-slip: relative to the wall/body velocity
                 const int b = bidx[k];
-                const Vec3 xib = pi - boundary_positions[b];
+                const Vec3 xib = pv(pi, boundary_positions[b]);
                 const real r = xib.length();
                 const Vec3 vb = boundary_velocities_[b];
-                const Vec3 f_b = (vb - vi) * (boundary_masses[b] / di * KW(i, b).visc_laplacian(r));
+                // Real viscosity against the no-slip ghost velocity (see compute_wall_pressures).
+                const Vec3 vns = boundary_noslip_velocities_.size() == boundary_velocities_.size()
+                                     ? boundary_noslip_velocities_[b] : vb;
+                const Vec3 f_b = (vns - vi) * (boundary_masses[b] / di * KW(i, b).visc_laplacian(r));
                 force += f_b;
                 Vec3 art_b{};
                 if (alpha > 0) art_b = monaghan(KW(i, b), xib, vi - vb, r, boundary_masses[b], di);
@@ -1263,13 +1324,13 @@ void Solver::add_surface_tension_acceleration() {
         Vec3 g{};
         for (int k = off[i]; k < off[i + 1]; ++k) {
             const int j = idx[k];
-            const Vec3 xij = positions[i] - positions[j];
+            const Vec3 xij = pv(positions[i], positions[j]);
             g += grad_w(K(i, j), xij, xij.length()) * (masses[j] / std::max(densities[j], density_floor));
         }
         if (walls)
             for (int k = boff[i]; k < boff[i + 1]; ++k) {
                 const int b = bidx[k];
-                const Vec3 xib = positions[i] - boundary_positions[b];
+                const Vec3 xib = pv(positions[i], boundary_positions[b]);
                 g += grad_w(KW(i, b), xib, xib.length()) * (boundary_masses[b] / params_.target_density);
             }
         surface_normals_[i] = g;
@@ -1288,7 +1349,7 @@ void Solver::add_surface_tension_acceleration() {
             const real lj = surface_normals_[j].length();
             if (lj < 0.1 / smoothing_lengths[j]) continue;
             const Vec3 hat_j = surface_normals_[j] / lj;
-            const Vec3 xij = positions[i] - positions[j];
+            const Vec3 xij = pv(positions[i], positions[j]);
             const real r = xij.length();
             const real vj = masses[j] / std::max(densities[j], density_floor);
             div += (hat_j - hat_i).dot(grad_w(K(i, j), xij, r)) * vj;
@@ -1300,11 +1361,12 @@ void Solver::add_surface_tension_acceleration() {
 }
 
 void Solver::add_body_acceleration() {
+    // Gravity plus the uniform body force (params.body_force, drives periodic flows).
     const int n = num_of_particles();
-    const real g = params_.gravConstant;
+    const Vec3 g = Vec3{0, -params_.gravConstant, 0} + params_.body_force;
 #pragma omp parallel for schedule(static)
     for (int i = 0; i < n; ++i)
-        if (act(i)) accelerations[i].y -= g;
+        if (act(i)) accelerations[i] += g;
 }
 
 void Solver::compute_kernel_correction() {
@@ -1335,19 +1397,19 @@ void Solver::compute_kernel_correction() {
         real coverage = masses[i] / std::max(densities[i], density_floor) * K(i, i).poly6(0);
         for (int k = off[i]; k < off[i + 1]; ++k) {
             const int j = idx[k];
-            const Vec3 xij = xi - positions[j];
+            const Vec3 xij = pv(xi, positions[j]);
             const real r = xij.length();
             const real vj = masses[j] / std::max(densities[j], density_floor);
-            M += Mat3::outer(grad_w(K(i, j), xij, r), positions[j] - xi) * vj;
+            M += Mat3::outer(grad_w(K(i, j), xij, r), pv(positions[j], xi)) * vj;
             coverage += vj * K(i, j).poly6(r);
         }
         if (walls)
             for (int k = boff[i]; k < boff[i + 1]; ++k) {
                 const int b = bidx[k];
-                const Vec3 xib = xi - boundary_positions[b];
+                const Vec3 xib = pv(xi, boundary_positions[b]);
                 const real r = xib.length();
                 const real vb = boundary_masses[b] / params_.target_density;
-                M += Mat3::outer(grad_w(KW(i, b), xib, r), boundary_positions[b] - xi) * vb;
+                M += Mat3::outer(grad_w(KW(i, b), xib, r), pv(boundary_positions[b], xi)) * vb;
                 coverage += vb * KW(i, b).poly6(r);
             }
         const real w = smoothstep(0.75, 0.95, coverage);
@@ -1424,7 +1486,7 @@ void Solver::compute_density_rates() {
         Vec3 moment{};
         for (int k = off[i]; k < off[i + 1]; ++k) {
             const int j = idx[k];
-            const Vec3 xij = xi - positions[j];
+            const Vec3 xij = pv(xi, positions[j]);
             const real r = xij.length();
             const Vec3 gw = grad_w(K(i, j), xij, r);
             d += masses[j] * (vi - transport(j)).dot(gw);
@@ -1448,7 +1510,7 @@ void Solver::compute_density_rates() {
         if (walls)
             for (int k = boff[i]; k < boff[i + 1]; ++k) {
                 const int b = bidx[k];
-                const Vec3 xib = xi - boundary_positions[b];
+                const Vec3 xib = pv(xi, boundary_positions[b]);
                 const real rb = xib.length();
                 const Vec3 gwb = grad_w(KW(i, b), xib, rb);
                 d += boundary_masses[b] * (vi - boundary_velocities_[b]).dot(gwb);
@@ -1501,7 +1563,7 @@ void Solver::compute_xsph() {
         Vec3 c{};
         for (int k = off[i]; k < off[i + 1]; ++k) {
             const int j = idx[k];
-            const real w = K(i, j).poly6(distance(pi, positions[j]));
+            const real w = K(i, j).poly6(pv(pi, positions[j]).length());
             c += (velocities[j] - vi) * (masses[j] * w / std::max(densities[j], density_floor));
         }
         c *= eps;
@@ -1567,7 +1629,7 @@ void Solver::compute_particle_shifting() {
         for (int k = off[i]; k < off[i + 1]; ++k) {
             const int j = idx[k];
             const KernelSet kij = K(i, j);
-            const Vec3 xij = xi - positions[j];
+            const Vec3 xij = pv(xi, positions[j]);
             const real r = xij.length();
             const real vj = masses[j] / std::max(densities[j], density_floor);
             const Vec3 gw = grad_w(kij, xij, r) * vj;
@@ -1579,7 +1641,7 @@ void Solver::compute_particle_shifting() {
             for (int k = boff[i]; k < boff[i + 1]; ++k) {
                 const int b = bidx[k];
                 const KernelSet kb = KW(i, b);
-                const Vec3 xib = xi - boundary_positions[b];
+                const Vec3 xib = pv(xi, boundary_positions[b]);
                 const real r = xib.length();
                 const real vb = boundary_masses[b] / params_.target_density;
                 const Vec3 gw = grad_w(kb, xib, r) * vb;
@@ -1612,7 +1674,7 @@ void Solver::compute_particle_shifting() {
         for (int k = off[i]; k < off[i + 1]; ++k) {
             const int j = idx[k];
             if (surface_weight_[j] == 0) continue;
-            P += masses[j] / std::max(densities[j], density_floor) * K(i, j).poly6(distance(positions[i], positions[j])) *
+            P += masses[j] / std::max(densities[j], density_floor) * K(i, j).poly6(pv(positions[i], positions[j]).length()) *
                  surface_weight_[j];
         }
         const real near_surface = smoothstep(0, 0.02, P);
@@ -1684,11 +1746,15 @@ void Solver::add_wall_repulsion() {
             const real q = 1 - std::max(d, real(0)) / d0;
             a[axis] += sign * K * q * q;
         };
-        push(x.x - lo.x, 0, +1);
-        push(hi.x - x.x, 0, -1);
+        if (periodic_.length[0] == 0) {  // no wall on a periodic face
+            push(x.x - lo.x, 0, +1);
+            push(hi.x - x.x, 0, -1);
+        }
         push(x.y - lo.y, 1, +1);  // floor; no ceiling
-        push(x.z - lo.z, 2, +1);
-        push(hi.z - x.z, 2, -1);
+        if (periodic_.length[2] == 0) {
+            push(x.z - lo.z, 2, +1);
+            push(hi.z - x.z, 2, -1);
+        }
         if (a.length_squared() > 0) {
             accelerations[i] += a;
             ++contacts;
@@ -1726,6 +1792,7 @@ bool Solver::handle_bounds(int i) {
     const real damp = params_.dampMultiplier;
 
     for (int axis = 0; axis < 3; ++axis) {
+        if (periodic_.length[axis] > 0) continue;  // no wall on a periodic face
         if (axis != 1 && rel[axis] > limits[axis]) {  // no ceiling on y
             const real pen = rel[axis] - limits[axis];
             pos[axis] = origin[axis] + limits[axis] - pen;
@@ -1762,7 +1829,7 @@ void Solver::compute_activity() {
         Mat3 G;
         for (int k = off[i]; k < off[i + 1]; ++k) {
             const int j = idx[k];
-            const Vec3 xij = positions[i] - positions[j];
+            const Vec3 xij = pv(positions[i], positions[j]);
             const real r = xij.length();
             if (r <= 0) continue;
             const Vec3 gw = xij * (K(i, j).spiky_grad(r) / r);
@@ -2104,7 +2171,7 @@ ProbeSample Solver::sample_probe(const ProbeSpec& spec) const {
         real sum_w = 0, rho = 0, p = 0;
         Vec3 v{}, first_moment{};
         auto visit = [&](int j) {
-            const Vec3 d = positions[j] - x;
+            const Vec3 d = pv(positions[j], x);
             const real r = d.length();
             const KernelSet kj(smoothing_lengths[j]);
             if (r >= kj.h) return;
@@ -2177,14 +2244,14 @@ real Solver::kernel_density(int i) const {
     if (off.size() == static_cast<size_t>(n) + 1)
         for (int k = off[i]; k < off[i + 1]; ++k) {
             const int j = idx[k];
-            s += masses[j] * K(i, j).poly6(distance(positions[i], positions[j]));
+            s += masses[j] * K(i, j).poly6(pv(positions[i], positions[j]).length());
         }
     const auto& boff = boundary_neighbors.neighbor_offsets;
     const auto& bidx = boundary_neighbors.neighbor_indices;
     if (boff.size() == static_cast<size_t>(n) + 1)
         for (int k = boff[i]; k < boff[i + 1]; ++k) {
             const int b = bidx[k];
-            s += boundary_masses[b] * KW(i, b).poly6(distance(positions[i], boundary_positions[b]));
+            s += boundary_masses[b] * KW(i, b).poly6(pv(positions[i], boundary_positions[b]).length());
         }
     return s;
 }

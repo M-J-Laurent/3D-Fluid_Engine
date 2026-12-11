@@ -63,7 +63,7 @@ void build_csr_variable(const SpatialHash& hash, const std::vector<Vec3>& grid_p
         static_cast<int32_t>(queries.size()),
         [&](int32_t i, auto&& emit) {
             hash.for_each_near(queries[i], query_radius[i], grid_positions, [&](int32_t j) {
-                if (accept(i, j, distance_squared(queries[i], grid_positions[j]))) emit(j);
+                if (accept(i, j, hash.periodicity().distance_squared(queries[i], grid_positions[j]))) emit(j);
             });
         },
         out);

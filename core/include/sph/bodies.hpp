@@ -90,6 +90,9 @@ struct Body {
     bool mass_set = false;
     // External load (world): thrusters etc. Force at the CoM, torque about it.
     Vec3 external_force{}, external_torque{};
+    // Reaction of the actuator-disk thrusters attached to this body (world;
+    // torque about the centre x), from the last evaluation.
+    Vec3 thruster_force{}, thruster_torque{};
     size_t first = 0, count = 0;  // range in the solver's boundary arrays
     std::vector<Vec3> local;      // particle offsets, body frame
     // Fluid force on the body from the last evaluation [N], split by origin,

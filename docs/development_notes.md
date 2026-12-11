@@ -160,3 +160,9 @@ Measurements, experiments and rejected approaches behind the current solver. The
 - Non-wetting drops lifted off the floor even when overdamped (KE 2.9 J at μ = 50) until the normal part of the contact-line force was handed to the solid.
 - Sweep, set → settled (cap ~6 particles high, g 0.05, σ 20, μ 50, 6 s): 0→31, 30→36, 60→60, 90→82, 120→100, 150→83, 180→80. With g = 0 a 120° drop bounced off the floor (surface energy into motion).
 - Taylor–Green (dial 25, 12³, U 0.1, ν 1e-3, auto α), effective ν/real by ε: 0: 1.33; 0.005: 1.31; 0.01: 1.29; 0.02: 1.26; 0.05: 1.14; 0.1: 0.88; 0.5: −0.62 (energy grows).
+
+## Thrusters (2026-12-10)
+- First swirl version used radii from the disk axis: with an asymmetric particle sample the tangential forces summed to a sideways force (fluid momentum 8.5e-5 kg m/s sideways after 0.5 s at T 2 N, Q 0.1 N m). Measuring radii from the weighted centroid of the sampled particles makes it a pure torque (1e-16).
+- Bollard (periodic 3.0 x 1.2 x 1.2 m, 14.6k particles, R 0.2 m = 3 spacings, T 10 N, averaged 2-3 s): induced 0.2232 m/s vs 0.1995 theory (+12%; the periodic row of disks blocks 9%).
+- Free box (0.4 x 0.2 x 0.2 m, neutral) + stern disk (R 0.12 m, 2 N), g = 0, 1 s: hull moved 0.050 m at 0.092 m/s; momentum hull 1.478, fluid -1.478.
+- thruster_tank.cfg (dial 26.5, R 0.45 m = 2.1 spacings, 200 N): peak speed 0.25 m/s at 4 s vs ~0.4 induced / 0.8 wake from theory.

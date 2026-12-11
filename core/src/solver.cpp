@@ -430,8 +430,11 @@ void Solver::update_bodies(real dt) {
             b.v_com = b.v + cross(b.w, b.R * b.com_local);
         } else {  // FREE: Newton-Euler on the centre of mass
             const Vec3 r = b.R * b.com_local;  // reference point -> CoM
-            const Vec3 torque_com = b.torque - cross(r, F) + b.external_torque;
-            b.a = (F + b.external_force) / b.mass + g;
+            // Fluid force (about the centre -> about the CoM), the external load
+            // (at the CoM) and the thruster reactions (about the centre).
+            const Vec3 Ft = F + b.thruster_force;
+            const Vec3 torque_com = b.torque + b.thruster_torque - cross(r, Ft) + b.external_torque;
+            b.a = (Ft + b.external_force) / b.mass + g;
             b.v_com += b.a * dt;
             b.x_com += b.v_com * dt;
             // Euler's equations in the world frame: I_w = R I_b R^T.
@@ -461,6 +464,138 @@ void Solver::update_bodies(real dt) {
         }
         place_body_particles(b);
         boundary_moved_ = true;
+    }
+}
+
+void Solver::setup_thrusters() {
+    // Thruster positions/axes are given in world coordinates at t = 0; one
+    // attached to a body is stored in that body's frame (body frame = world
+    // axes at t = 0, relative to its centre) and follows it.
+    thrusters_.clear();
+    const real s = spec_.particle_spacing;
+    for (const ThrusterSpec& spec : params_.thrusters) {
+        ActuatorDisk t;
+        t.spec = spec;
+        if (t.spec.thickness <= 0) t.spec.thickness = spec_.smoothing_radius;
+        if (!spec.body.empty()) {
+            t.body = body_index(spec.body);
+            if (t.body < 0)
+                std::fprintf(stderr, "thruster '%s': no body named '%s', fixed in space instead\n", spec.name.c_str(),
+                             spec.body.c_str());
+        }
+        if (t.body >= 0) {
+            const Body& b = bodies_[t.body];
+            t.local_center = b.R.transposed() * (spec.center - b.x);
+            t.local_axis = b.R.transposed() * spec.axis;
+        }
+        t.center = spec.center;
+        t.axis = spec.axis;
+        // Weight of a fully immersed disk, rho0 * integral of the weight
+        // function: raised cosine across the thickness integrates to half the
+        // thickness; the radial profile (1 inside, smooth edge over one
+        // spacing around R) numerically.
+        const real R = spec.radius, e = 0.5 * s;
+        real area = 0;
+        const int nr = 2000;
+        const real rmax = R + e, dr = rmax / nr;
+        for (int k = 0; k < nr; ++k) {
+            const real r = (k + 0.5) * dr;
+            area += (1 - smoothstep(R - e, R + e, r)) * 2 * PI * r * dr;
+        }
+        t.full_weight = params_.target_density * area * 0.5 * t.spec.thickness;
+        thrusters_.push_back(t);
+    }
+}
+
+int Solver::thruster_index(const std::string& name) const {
+    for (size_t k = 0; k < thrusters_.size(); ++k)
+        if (thrusters_[k].spec.name == name) return static_cast<int>(k);
+    return -1;
+}
+
+void Solver::set_thruster(int k, real thrust, real torque) {
+    if (k < 0 || k >= static_cast<int>(thrusters_.size())) return;
+    thrusters_[k].spec.thrust = thrust;
+    thrusters_[k].spec.torque = torque;
+}
+
+void Solver::apply_thrusters() {
+    // Actuator disk (see thrusters.hpp). For each fluid particle in the disk:
+    //   w = (1 + cos(pi a / t)) / 2 * (1 - smoothstep(R - s/2, R + s/2, r))
+    // (a: axial offset, |a| < t = half thickness; r: radial distance), then
+    //   accel_i = -axis T w_i / sum_j m_j w_j          (sum m a = -T axis exactly)
+    //   accel_i += e_theta Q w_i r_i / sum_j m_j w_j r_j^2   (torque Q exactly)
+    // T and Q scale with the immersed share of the disk (sum m w / full weight,
+    // saturating at 90% so particle-sampling noise doesn't modulate a submerged
+    // thruster). The body gets the exact reaction.
+    for (Body& b : bodies_) b.thruster_force = b.thruster_torque = Vec3{};
+    if (thrusters_.empty()) return;
+    const real s = spec_.particle_spacing;
+    std::vector<int> in;
+    std::vector<real> wt;
+    for (ActuatorDisk& t : thrusters_) {
+        if (t.body >= 0) {
+            const Body& b = bodies_[t.body];
+            t.center = b.x + b.R * t.local_center;
+            t.axis = (b.R * t.local_axis).normalized();
+        }
+        const real R = t.spec.radius, e = 0.5 * s, th = 0.5 * t.spec.thickness;
+        const real reach = std::sqrt((R + e) * (R + e) + th * th);
+        in.clear();
+        wt.clear();
+        real sw = 0, sv = 0;
+        Vec3 swr{};  // weighted radial offset sum (swirl centroid)
+        auto visit = [&](int32_t i) {
+            if (!act(i)) return;  // multirate mid substep: inactive particles keep their derivatives
+            const Vec3 d = pv(positions[i], t.center);
+            const real a = d.dot(t.axis);
+            if (std::fabs(a) >= th) return;
+            const real r = (d - t.axis * a).length();
+            const real w = 0.5 * (1 + std::cos(PI * a / th)) * (1 - smoothstep(R - e, R + e, r));
+            if (w <= 0) return;
+            in.push_back(i);
+            wt.push_back(w);
+            sw += masses[i] * w;
+            swr += (d - t.axis * a) * (masses[i] * w);
+            sv += masses[i] * w * velocities[i].dot(t.axis * -1);
+        };
+        if (fluid_hash_.size() == positions.size())
+            fluid_hash_.for_each_near(t.center, reach, positions, visit);
+        else
+            for (int i = 0; i < num_of_particles(); ++i) visit(i);
+        t.particles = static_cast<int>(in.size());
+        t.immersion = t.full_weight > 0 ? std::min(real(1), sw / (0.9 * t.full_weight)) : 0;
+        t.inflow = sw > 0 ? sv / sw : 0;
+        t.thrust_applied = t.spec.thrust * t.immersion;
+        t.torque_applied = t.spec.torque * t.immersion;
+        if (!(sw > 0)) continue;
+        // Swirl radii from the weighted centroid of the sampled particles, so
+        // the tangential forces sum to exactly zero (pure torque) whatever the
+        // particle arrangement; the torque about the axis is then exactly Q.
+        const Vec3 rc = swr / sw;
+        real swr2 = 0;
+        if (t.torque_applied != 0)
+            for (size_t k = 0; k < in.size(); ++k) {
+                const Vec3 d = pv(positions[in[k]], t.center);
+                const Vec3 rv = d - t.axis * d.dot(t.axis) - rc;
+                swr2 += masses[in[k]] * wt[k] * rv.length_squared();
+            }
+        for (size_t k = 0; k < in.size(); ++k) {
+            const int i = in[k];
+            Vec3 acc = t.axis * (-t.thrust_applied * wt[k] / sw);
+            if (swr2 > 0) {
+                const Vec3 d = pv(positions[i], t.center);
+                const Vec3 rv = d - t.axis * d.dot(t.axis) - rc;
+                acc += cross(t.axis, rv) * (t.torque_applied * wt[k] / swr2);  // |axis x rv| = |rv|
+            }
+            accelerations[i] += acc;
+        }
+        if (t.body >= 0) {
+            Body& b = bodies_[t.body];
+            const Vec3 F = t.axis * t.thrust_applied;
+            b.thruster_force += F;
+            b.thruster_torque += cross(t.center - b.x, F) - t.axis * t.torque_applied;
+        }
     }
 }
 
@@ -593,6 +728,7 @@ void Solver::build_container_walls(int layers) {
     boundary_velocities_.assign(boundary_positions.size(), Vec3{});
     boundary_accels_.assign(boundary_positions.size(), Vec3{});
     add_bodies_to_boundary(layers);
+    setup_thrusters();
     boundary_pressures.assign(boundary_positions.size(), 0);
     boundary_densities.assign(boundary_positions.size(), params_.target_density);
     boundary_h_.resize(boundary_positions.size());
@@ -743,6 +879,7 @@ void Solver::evaluate() {
     add_surface_tension_acceleration();
     add_vorticity_confinement();
     add_body_acceleration();
+    apply_thrusters();
     attract_repulse_particles();
     add_wall_repulsion();
     if (params_.density_mode == DensityMode::CONTINUITY) compute_density_rates();

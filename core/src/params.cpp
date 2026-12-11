@@ -304,6 +304,17 @@ bool set_param(SimParams& p, const std::string& key, const std::string& value, s
         p.bodies.push_back(spec);
         return true;
     }
+    if (trim(key) == "thruster") {  // repeatable: each line adds one actuator disk
+        ThrusterSpec spec;
+        if (!parse_thruster_spec(trim(value), spec, err)) return false;
+        for (const auto& existing : p.thrusters)
+            if (existing.name == spec.name) {
+                if (err) *err = "duplicate thruster name '" + spec.name + "'";
+                return false;
+            }
+        p.thrusters.push_back(spec);
+        return true;
+    }
     if (trim(key) == "refine") {  // repeatable: "x0 y0 z0 x1 y1 z1 level=N"
         std::string t = value;
         for (char& ch : t)
@@ -452,6 +463,7 @@ std::string dump_params(const SimParams& p) {
         o << "refine = " << fmt_real(r.lo.x) << " " << fmt_real(r.lo.y) << " " << fmt_real(r.lo.z) << " "
           << fmt_real(r.hi.x) << " " << fmt_real(r.hi.y) << " " << fmt_real(r.hi.z) << " level=" << r.level << "\n";
     for (const auto& pr : p.probes) o << "probe = " << format_probe_spec(pr) << "\n";
+    for (const auto& t : p.thrusters) o << "thruster = " << format_thruster_spec(t) << "\n";
     for (const auto& b : p.bodies) o << "body = " << format_body_spec(b) << "\n";
     return o.str();
 }

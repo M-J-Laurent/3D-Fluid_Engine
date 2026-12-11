@@ -104,6 +104,9 @@ public:
     // motion, position, velocity, angular_velocity, basis (Basis), force,
     // force_pressure, force_viscous, torque, mean_force, mean_torque (sim metres, N, N m).
     Array get_bodies() const;
+    // Actuator-disk thrusters (config `thruster = ...`): state, and run-time commands.
+    Array get_thrusters() const;
+    void set_thruster(const String& name, double thrust, double torque);
     Dictionary get_probe(const String& name) const;
 
     // --- Data access (SI units) ---

@@ -998,6 +998,135 @@ void test_taylor_green_dissipation() {
     CHECK(on > 0.5);            // ... without spinning the flow up
 }
 
+// Fully periodic box of still water, g = 0: lx x ly x lz cells.
+SimParams periodic_box_params(int lx, int ly, int lz) {
+    SimParams p;
+    p.order_of_inacuracy = 25.0;  // spacing ~0.067 m
+    const FluidSpec fs = FluidSpec::water(p.order_of_inacuracy, p.smoothing_rad_mult);
+    auto len = [&](int n) { return (n - 1) * fs.particle_spacing + 2 * fs.inacurate_radius + 1e-6; };
+    p.boundary_dim = {len(lx), len(ly), len(lz)};
+    p.boundary_pos = {0, 0, 0};
+    p.fluid_dim = p.boundary_dim;
+    p.fluid_pos = {0, 0, 0};
+    p.periodic_x = p.periodic_y = p.periodic_z = true;
+    p.gravConstant = 0;
+    p.calibrate_time_error = false;
+    p.max_substeps = 100000;
+    return p;
+}
+
+void test_thruster_momentum_exact() {
+    // In a fully periodic box with no gravity the thruster is the only external
+    // force: the fluid's total momentum must be exactly -T t along the axis
+    // (every other force acts in equal and opposite pairs).
+    SimParams p = periodic_box_params(12, 8, 8);
+    p.characteristic_speed = 0.5;
+    ThrusterSpec t;
+    t.name = "prop";
+    t.center = {0, 0, 0};
+    t.axis = {1, 0, 0};
+    t.radius = 0.15;
+    t.thrust = 2.0;
+    t.torque = 0.1;
+    p.thrusters.push_back(t);
+    Solver s(p);
+    s.generate_water();
+    RealtimeDriver d(s);
+    for (int f = 0; f < 30; ++f) d.tick(1.0 / 60);
+    Vec3 P{}, Lx{};
+    for (int i = 0; i < s.num_of_particles(); ++i) P += s.velocities[i] * s.masses[i];
+    const ActuatorDisk& a = s.thrusters()[0];
+    const double expected = -t.thrust * s.time;
+    std::printf("  t = %.3f s: fluid momentum (%.6f, %.2g, %.2g) kg m/s, expected (%.6f, 0, 0); disk: %d particles, "
+                "immersion %.3f, delivered %.3f N, inflow %.3f m/s\n",
+                s.time, P.x, P.y, P.z, expected, a.particles, a.immersion, a.thrust_applied, a.inflow);
+    CHECK(a.particles > 0);
+    CHECK_NEAR(a.immersion, 1.0, 1e-12);
+    CHECK_NEAR(P.x, expected, 1e-6 * std::fabs(expected));
+    CHECK(std::fabs(P.y) < 1e-6 * std::fabs(expected) && std::fabs(P.z) < 1e-6 * std::fabs(expected));
+    CHECK(a.inflow > 0);  // fluid driven through the disk along -axis
+}
+
+void test_thruster_bollard_momentum_theory() {
+    // Bollard pull: a disk of area A pushing T into still water induces
+    // v = sqrt(T / (2 rho A)) through itself (Rankine-Froude momentum theory,
+    // infinite fluid; the far wake reaches 2 v). Periodic domain: a row of
+    // disks 1.2 m apart (9% blockage), measured before the wake wraps around.
+    SimParams p = periodic_box_params(45, 18, 18);  // 3.0 x 1.2 x 1.2 m
+    p.characteristic_speed = 0.5;
+    ThrusterSpec t;
+    t.name = "prop";
+    t.center = {-0.9, 0, 0};
+    t.axis = {-1, 0, 0};  // pushes the vehicle -x, the jet goes +x
+    t.radius = 0.2;
+    t.thrust = 10.0;
+    p.thrusters.push_back(t);
+    Solver s(p);
+    s.generate_water();
+    RealtimeDriver d(s);
+    const double A = PI * t.radius * t.radius;
+    const double v_theory = std::sqrt(t.thrust / (2 * p.target_density * A));
+    double inflow = 0;
+    int samples = 0;
+    while (s.time < 3.0 - 1e-9) {
+        d.tick(1.0 / 60);
+        if (s.time > 2.0) {  // the disk flow has developed (~5 disk diameters of fluid passed)
+            inflow += s.thrusters()[0].inflow;
+            ++samples;
+        }
+    }
+    inflow /= samples;
+    std::printf("  %d particles, disk radius %.2f m (%.1f spacings): induced velocity %.4f m/s, momentum theory %.4f "
+                "(%+.0f%%)\n",
+                s.num_of_particles(), t.radius, t.radius / s.spec().particle_spacing, inflow, v_theory,
+                100 * (inflow / v_theory - 1));
+    CHECK(std::fabs(inflow / v_theory - 1) < 0.35);
+}
+
+void test_thruster_drives_free_body() {
+    // A neutrally buoyant free box with a thruster behind it, g = 0, periodic
+    // box: the reaction pushes the box forward, the jet pushes the water back,
+    // and body + fluid momentum stays ~0 (the fluid/body coupling is a
+    // first-order splitting, so not to round-off).
+    SimParams p = periodic_box_params(24, 12, 12);
+    p.characteristic_speed = 0.5;
+    BodySpec b;
+    b.name = "hull";
+    b.shape = BodyShape::BOX;
+    b.center = {0.2, 0, 0};
+    b.half = {0.2, 0.1, 0.1};
+    b.motion = BodyMotion::FREE;
+    b.density = 1000;
+    p.bodies.push_back(b);
+    ThrusterSpec t;
+    t.name = "stern";
+    t.center = {-0.25, 0, 0};
+    t.axis = {1, 0, 0};
+    t.radius = 0.12;
+    t.thrust = 2.0;
+    t.body = "hull";
+    p.thrusters.push_back(t);
+    Solver s(p);
+    s.generate_water();
+    RealtimeDriver d(s);
+    const Vec3 x0 = s.bodies()[0].x;
+    for (int f = 0; f < 60; ++f) d.tick(1.0 / 60);
+    const Body& body = s.bodies()[0];
+    Vec3 Pf{};
+    for (int i = 0; i < s.num_of_particles(); ++i) Pf += s.velocities[i] * s.masses[i];
+    const Vec3 Pb = body.v_com * body.mass;
+    const double impulse = t.thrust * s.time;
+    std::printf("  1 s: hull moved %.4f m, velocity %.4f m/s; momentum hull %.3f + fluid %.3f = %.3f kg m/s "
+                "(thrust impulse %.2f); disk %d particles, delivered %.3f N\n",
+                body.x.x - x0.x, body.v.x, Pb.x, Pf.x, Pb.x + Pf.x, impulse, s.thrusters()[0].particles,
+                s.thrusters()[0].thrust_applied);
+    CHECK(body.v.x > 0 && body.x.x > x0.x);
+    CHECK(std::fabs(Pb.x + Pf.x) < 0.1 * impulse);
+    // The thruster moved with the hull (its pose is from the last evaluation,
+    // one substep before the body's final move, so compare the lever arm).
+    CHECK_NEAR((s.thrusters()[0].center - body.x).length(), (t.center - x0).length(), 2e-3);
+}
+
 void test_integrator_orders() {
     // Each integrator must reach (about) its textbook order on a moving scene.
     // Verlet was stuck at 1.0 before velocity-dependent forces, XSPH and the
@@ -1468,6 +1597,9 @@ const TestCase kTests[] = {
     {"periodic_channel_flow", test_periodic_channel_flow},
     {"contact_angle_droplet", test_contact_angle_droplet},
     {"taylor_green_dissipation", test_taylor_green_dissipation},
+    {"thruster_momentum_exact", test_thruster_momentum_exact},
+    {"thruster_bollard_momentum_theory", test_thruster_bollard_momentum_theory},
+    {"thruster_drives_free_body", test_thruster_drives_free_body},
     {"variable_h_neighbors", test_variable_h_neighbors},
     {"leveled_neighbors", test_leveled_neighbors},
     {"hash_extreme_positions", test_hash_extreme_positions},

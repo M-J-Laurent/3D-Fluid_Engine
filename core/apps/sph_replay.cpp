@@ -32,9 +32,11 @@ namespace {
 
 struct Event {
     long long tick = 0;
-    std::string kind;  // cmd, pause, resume, step, reset
+    std::string kind;  // cmd, pause, resume, step, reset, thruster
     sph::Interaction it{};
     int count = 0;
+    std::string name;            // thruster
+    double thrust = 0, torque = 0;
 };
 
 // Median nearest-neighbour distance over all fluid particles (brute force; skipped
@@ -142,6 +144,8 @@ int main(int argc, char** argv) {
                 e.it.attract = attract != 0;
             } else if (e.kind == "step") {
                 ss >> e.count;
+            } else if (e.kind == "thruster") {
+                ss >> e.name >> e.thrust >> e.torque;
             } else if (e.kind == "tick" || e.kind == "end") {
                 continue;  // heartbeat / session end: only marks how long the session ran
             }
@@ -192,6 +196,7 @@ int main(int argc, char** argv) {
             else if (e.kind == "pause") driver->pause();
             else if (e.kind == "resume") driver->resume();
             else if (e.kind == "step") driver->step(e.count);
+            else if (e.kind == "thruster") solver->set_thruster(solver->thruster_index(e.name), e.thrust, e.torque);
             else if (e.kind == "reset") {
                 const bool paused = driver->play_state == sph::RealtimeDriver::PlayState::PAUSED;
                 solver = std::make_unique<sph::Solver>(p);

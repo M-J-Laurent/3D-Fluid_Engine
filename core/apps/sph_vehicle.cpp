@@ -105,6 +105,7 @@ int main(int argc, char** argv) {
     if (!sph_config.empty()) {
         sph::SimParams p;
         if (!sph::load_params_file(p, sph_config, &err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        sph::add_vehicle_actuator_disks(spec, p);  // thrusters with a radius push the water
         std::fputs(sph::prepare_accuracy(p).c_str(), stdout);
         solver = std::make_unique<sph::Solver>(p);
         solver->generate_water();

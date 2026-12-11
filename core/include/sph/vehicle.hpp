@@ -32,6 +32,11 @@ struct Thruster {
     Vec3 position{};   // body frame [m], relative to the hull reference point
     Vec3 direction{1, 0, 0};  // body frame, unit
     real max_thrust = 10;     // N (commands are clamped to +-max)
+    // SPH backend: actuator-disk radius [m]. > 0: the thruster pushes the water
+    // (an actuator disk attached to the hull, see thrusters.hpp), so its jet
+    // interacts with the hull, the free surface and other thrusters. 0: the
+    // force is applied straight to the hull. The Fossen backend ignores it.
+    real radius = 0;
 };
 
 struct VehicleSpec {
@@ -56,8 +61,15 @@ struct VehicleSpec {
 //   hull_mass, hull_cg = x y z, hull_inertia = Ixx Iyy Izz, volume, cb = x y z,
 //   trim_mass, trim_range = min max, trim_speed,
 //   added_mass = 6 values, linear_damping = 6, quadratic_damping = 6,
-//   thruster = px py pz  dx dy dz  max
+//   thruster = px py pz  dx dy dz  max [radius]
 bool load_vehicle_spec(const std::string& path, VehicleSpec& out, std::string* err);
+
+struct SimParams;
+// Adds one actuator disk per vehicle thruster with radius > 0 to an SPH
+// config, attached to the body named like the vehicle (named VEHICLE_t0,
+// VEHICLE_t1, ... by thruster index). Call before constructing the Solver;
+// SphVehicle then routes those thrusters' commands to the disks.
+void add_vehicle_actuator_disks(const VehicleSpec& v, SimParams& p);
 bool set_vehicle_param(VehicleSpec& v, const std::string& key, const std::string& value, std::string* err);
 
 // What the controller can command.

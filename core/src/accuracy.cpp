@@ -281,6 +281,23 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
         b.sources.push_back(e);
     }
 
+    if (!p.thrusters.empty()) {
+        // Actuator disks: resolution = particles across the disk radius.
+        real rmin = 1e300;
+        for (const ThrusterSpec& t : p.thrusters) rmin = std::min(rmin, t.radius);
+        const real per_radius = rmin / spec.particle_spacing;
+        ErrorSource e;
+        e.name = "thrusters (actuator disks)";
+        e.knob = "thruster radius vs order_of_inacuracy";
+        e.setting = fmt("%.0f disk(s), smallest radius = ", static_cast<real>(p.thrusters.size())) + fmt("%.2g spacings", per_radius) +
+                    (per_radius < 2 ? " (UNDER-RESOLVED: refine the dial or enlarge the disk)" : "");
+        e.estimate = -1;
+        e.basis = ErrorBasis::UNQUANTIFIED;
+        e.note = "momentum exact by construction; bollard induced velocity +12% vs momentum theory at 3 spacings "
+                 "per radius (9% blockage); blades not resolved (no tip vortices, cavitation); thrust is the "
+                 "command, the propeller curve T(J) belongs to the vehicle/controller";
+        b.sources.push_back(e);
+    }
     {
         // Vorticity confinement: a manual, numerical knob (no auto: it adds
         // energy the real fluid doesn't have). Measured on the Taylor-Green

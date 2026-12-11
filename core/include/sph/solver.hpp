@@ -244,6 +244,8 @@ public:
     void add_surface_tension_acceleration();
     void add_vorticity_confinement();  // params.vorticity_confinement (numerical, off by default)
     void add_body_acceleration();     // gravity
+    void setup_thrusters();           // thrusters_ from params (after the bodies exist)
+    void apply_thrusters();           // actuator-disk forces on the fluid, reactions on bodies
     void attract_repulse_particles();  // interaction force field (adds acceleration)
     Vec3 interaction_acceleration(int i) const;  // that field at fluid particle i (a body force)
     void add_wall_repulsion();  // penetration guard at the container walls (params.wall_repulsion)
@@ -267,6 +269,10 @@ public:
     int body_index(const std::string& name) const;
     // External load on a FREE body (world frame; force at the CoM, torque about it).
     void set_body_load(int k, const Vec3& force, const Vec3& torque);
+    // Thrusters (actuator disks, thrusters.hpp): commands and last-evaluation state.
+    const std::vector<ActuatorDisk>& thrusters() const { return thrusters_; }
+    int thruster_index(const std::string& name) const;
+    void set_thruster(int k, real thrust, real torque);
     // Mass, CoM (body frame, relative to the body's reference point) and inertia
     // about the CoM. Later calls move the CoM internally (trim weight).
     void set_body_mass_properties(int k, real mass, const Vec3& com_local, const Mat3& inertia_about_com);
@@ -333,6 +339,7 @@ private:
     // Solid bodies (bodies.hpp). Their particles follow the container walls in
     // the boundary arrays; boundary_body_[b] = body index or -1 for walls.
     std::vector<Body> bodies_;
+    std::vector<ActuatorDisk> thrusters_;
     std::vector<int16_t> boundary_body_;
     std::vector<Vec3> boundary_velocities_;  // wall 0; body: rigid velocity
     std::vector<Vec3> boundary_noslip_velocities_;  // 2 v_w - Shepard fluid velocity (Adami no-slip), per evaluation

@@ -14,6 +14,7 @@ add_library(sph_core_obj OBJECT
   src/runtime.cpp
   src/spatial_hash.cpp
   src/solver.cpp
+  src/thrusters.cpp
   src/vehicle.cpp
 )
 target_include_directories(sph_core_obj PUBLIC include)
@@ -66,6 +67,7 @@ if(SPH_BUILD_TESTS)
       fluid_spec_matches_godot accuracy_dial_continuous accuracy_auto_knobs accuracy_budget_balanced
       integrators_agree_and_converge surface_tension_laplace wall_backstop_idle integrator_orders time_error_measurement planner_meets_goals
       periodic_translation_invariance periodic_still_water periodic_channel_flow contact_angle_droplet taylor_green_dissipation
+      thruster_momentum_exact thruster_bollard_momentum_theory thruster_drives_free_body
       variable_h_neighbors split_merge_conservation
       lattice_fill_whole_particles rest_density_calibrated
       viscosity_matches_formula hydrostatic_pressure

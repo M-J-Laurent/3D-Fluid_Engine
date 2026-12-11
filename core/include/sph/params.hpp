@@ -11,6 +11,7 @@
 
 #include "sph/bodies.hpp"
 #include "sph/probes.hpp"
+#include "sph/thrusters.hpp"
 #include "sph/vec3.hpp"
 
 namespace sph {
@@ -296,6 +297,8 @@ struct SimParams {
 
     // --- Solid bodies (config: one "body = ..." line each, see bodies.hpp) ---
     std::vector<BodySpec> bodies;
+    // --- Thrusters (config: one "thruster = ..." line each, see thrusters.hpp) ---
+    std::vector<ThrusterSpec> thrusters;
     real body_stats_start = 0.5;  // s: body force averages start here (skip the start-up transient)
 
     // --- Misc ---

@@ -94,11 +94,12 @@ bool set_vehicle_param(VehicleSpec& v, const std::string& key_in, const std::str
     else if (key == "water_density") { if (!need(1)) return false; v.water_density = x[0]; }
     else if (key == "gravity") { if (!need(1)) return false; v.gravity = x[0]; }
     else if (key == "thruster") {
-        if (!need(7)) return false;
+        if (x.size() != 8 && !need(7)) return false;
         Thruster t;
         t.position = {x[0], x[1], x[2]};
         t.direction = Vec3{x[3], x[4], x[5]}.normalized();
         t.max_thrust = x[6];
+        if (x.size() == 8) t.radius = x[7];
         v.thrusters.push_back(t);
     } else {
         if (err) *err = "vehicle: unknown key '" + key + "'";
@@ -330,6 +331,24 @@ SensorReadings FossenVehicle::sense() const {
 
 // ---------------------------------------------------------------- SphVehicle
 
+void add_vehicle_actuator_disks(const VehicleSpec& v, SimParams& p) {
+    const BodySpec* hull = nullptr;
+    for (const BodySpec& b : p.bodies)
+        if (b.name == v.name) hull = &b;
+    if (!hull) return;
+    for (size_t k = 0; k < v.thrusters.size(); ++k) {
+        const Thruster& t = v.thrusters[k];
+        if (!(t.radius > 0)) continue;
+        ThrusterSpec s;
+        s.name = v.name + "_t" + std::to_string(k);
+        s.center = hull->center + t.position;  // body frame = world axes at t = 0
+        s.axis = t.direction;
+        s.radius = t.radius;
+        s.body = v.name;
+        p.thrusters.push_back(s);
+    }
+}
+
 SphVehicle::SphVehicle(Solver& solver, const VehicleSpec& s, real surface_y)
     : solver_(solver), spec_(s), surface_y_(surface_y) {
     body_ = solver_.body_index(spec_.name);
@@ -356,6 +375,11 @@ void SphVehicle::step(real dt) {
     for (size_t k = 0; k < spec_.thrusters.size(); ++k) {
         const Thruster& t = spec_.thrusters[k];
         const real cmd = k < cmd_.thrust.size() ? std::clamp(cmd_.thrust[k], -t.max_thrust, t.max_thrust) : 0;
+        const int disk = solver_.thruster_index(spec_.name + "_t" + std::to_string(k));
+        if (disk >= 0) {  // actuator disk: pushes the water; the solver applies the reaction to the hull
+            solver_.set_thruster(disk, cmd, 0);
+            continue;
+        }
         const Vec3 f = b.R * (t.direction * cmd);
         F += f;
         T += cross(b.R * (t.position - rg), f);

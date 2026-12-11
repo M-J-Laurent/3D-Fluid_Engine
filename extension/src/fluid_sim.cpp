@@ -437,7 +437,8 @@ void FluidSim::open_log() {
         return;
     }
     *log_ << "# FluidSim session log. Lines: cmd TICK TYPE ox oy oz dx dy dz attract | pause/resume TICK | "
-             "step TICK N | reset TICK | tick TICK (heartbeat). Commands apply before tick TICK+1.\n";
+             "step TICK N | reset TICK | thruster TICK NAME THRUST TORQUE | tick TICK (heartbeat). Commands apply before "
+             "tick TICK+1.\n";
     log_->flush();
     UtilityFunctions::print("FluidSim: recording session to ", path);
 }
@@ -610,6 +611,43 @@ Array FluidSim::get_bodies() const {
         out.push_back(d);
     }
     return out;
+}
+
+Array FluidSim::get_thrusters() const {
+    Array out;
+    if (!solver_) return out;
+    for (const sph::ActuatorDisk& t : solver_->thrusters()) {
+        Dictionary d;
+        d["name"] = String(t.spec.name.c_str());
+        d["body"] = String(t.spec.body.c_str());
+        d["position"] = to_godot(t.center);
+        d["axis"] = to_godot(t.axis);
+        d["radius"] = t.spec.radius;
+        d["thrust_command"] = t.spec.thrust;
+        d["torque_command"] = t.spec.torque;
+        d["thrust"] = t.thrust_applied;  // delivered (x immersion)
+        d["torque"] = t.torque_applied;
+        d["immersion"] = t.immersion;
+        d["inflow"] = t.inflow;
+        d["particles"] = t.particles;
+        out.push_back(d);
+    }
+    return out;
+}
+
+void FluidSim::set_thruster(const String& name, double thrust, double torque) {
+    if (!solver_) return;
+    const std::string n = to_std(name);
+    const int k = solver_->thruster_index(n);
+    if (k < 0) {
+        UtilityFunctions::push_warning("FluidSim.set_thruster: no thruster named ", name);
+        return;
+    }
+    solver_->set_thruster(k, thrust, torque);
+    char buf[256];
+    std::snprintf(buf, sizeof buf, "thruster %lld %s %.17g %.17g", static_cast<long long>(tick_), n.c_str(), thrust,
+                  torque);
+    log_line(buf);
 }
 
 PackedStringArray FluidSim::get_probe_names() const {
@@ -788,6 +826,8 @@ void FluidSim::_bind_methods() {
     ClassDB::bind_method(D_METHOD("reset_probe_stats", "name"), &FluidSim::reset_probe_stats);
     ClassDB::bind_method(D_METHOD("get_probe_names"), &FluidSim::get_probe_names);
     ClassDB::bind_method(D_METHOD("get_bodies"), &FluidSim::get_bodies);
+    ClassDB::bind_method(D_METHOD("get_thrusters"), &FluidSim::get_thrusters);
+    ClassDB::bind_method(D_METHOD("set_thruster", "name", "thrust", "torque"), &FluidSim::set_thruster, DEFVAL(0.0));
     ClassDB::bind_method(D_METHOD("get_probe", "name"), &FluidSim::get_probe);
 
     ADD_SIGNAL(MethodInfo("selection_changed", PropertyInfo(Variant::INT, "particle_idx")));

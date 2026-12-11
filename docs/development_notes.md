@@ -154,3 +154,9 @@ Measurements, experiments and rejected approaches behind the current solver. The
 - **Time-error coefficients:** Euler 0.0229, Verlet 0.00238, RK4 0.0042.
 - **Dam-break front at T = 3:** Z = 2.05 / 2.51 / 2.97 for dials 25.5 / 25.0 / 24.5. Ritter bound 5.24.
 - **Adaptive vs uniform:** refined block −1.30% vs −1.35%.
+
+## Wetting and vorticity confinement (2026-12-10)
+- Contact angle, first sign error: the turned normal used +n_w cos θ, which reversed the response (60° beaded to 167°, 120° spread to 58°). The inward normal of a film (θ → 0) faces the solid, so it is −n_w cos θ.
+- Non-wetting drops lifted off the floor even when overdamped (KE 2.9 J at μ = 50) until the normal part of the contact-line force was handed to the solid.
+- Sweep, set → settled (cap ~6 particles high, g 0.05, σ 20, μ 50, 6 s): 0→31, 30→36, 60→60, 90→82, 120→100, 150→83, 180→80. With g = 0 a 120° drop bounced off the floor (surface energy into motion).
+- Taylor–Green (dial 25, 12³, U 0.1, ν 1e-3, auto α), effective ν/real by ε: 0: 1.33; 0.005: 1.31; 0.01: 1.29; 0.02: 1.26; 0.05: 1.14; 0.1: 0.88; 0.5: −0.62 (energy grows).

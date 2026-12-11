@@ -123,6 +123,7 @@ const std::map<std::string, Setter>& setters() {
         {"delta_sph", auto_real_field(&SimParams::delta_sph, &AutoKnobs::delta_sph)},
         {"surface_tension", auto_real_field(&SimParams::surface_tension, &AutoKnobs::surface_tension)},
         {"contact_angle", real_field(&SimParams::contact_angle)},
+        {"vorticity_confinement", real_field(&SimParams::vorticity_confinement)},
         {"particle_shifting", auto_real_field(&SimParams::particle_shifting, &AutoKnobs::particle_shifting)},
         {"kernel_correction",
          [](SimParams& p, const std::string& v) {
@@ -212,6 +213,7 @@ const std::map<std::string, Setter>& setters() {
         {"wall_repulsion", bool_field(&SimParams::wall_repulsion)},
         {"periodic_x", bool_field(&SimParams::periodic_x)},
         {"periodic_z", bool_field(&SimParams::periodic_z)},
+        {"periodic_y", bool_field(&SimParams::periodic_y)},
         {"body_force", vec_field(&SimParams::body_force)},
         {"volume_anchor", auto_real_field(&SimParams::volume_anchor, &AutoKnobs::volume_anchor)},
         {"error_spatial_coeff", model_field(&ErrorModelParams::spatial_coeff)},
@@ -391,6 +393,7 @@ std::string dump_params(const SimParams& p) {
       << "wall_pressure = " << (p.wall_pressure == WallPressureMode::ADAMI ? "ADAMI" : "MIRROR") << "\n"
       << "surface_tension = " << knob(p.auto_knobs.surface_tension, p.surface_tension) << "\n"
       << "contact_angle = " << fmt_real(p.contact_angle) << "\n"
+      << "vorticity_confinement = " << fmt_real(p.vorticity_confinement) << "\n"
       << "kernel_correction = "
       << (p.auto_knobs.kernel_correction ? "auto" : (p.kernel_correction ? "true" : "false")) << "\n"
       << "particle_shifting = " << knob(p.auto_knobs.particle_shifting, p.particle_shifting) << "\n"
@@ -411,6 +414,7 @@ std::string dump_params(const SimParams& p) {
       << "wall_repulsion = " << (p.wall_repulsion ? "true" : "false") << "\n"
       << "periodic_x = " << (p.periodic_x ? "true" : "false") << "\n"
       << "periodic_z = " << (p.periodic_z ? "true" : "false") << "\n"
+      << "periodic_y = " << (p.periodic_y ? "true" : "false") << "\n"
       << "body_force = " << vec(p.body_force) << "\n"
       << "volume_anchor = " << knob(p.auto_knobs.volume_anchor, p.volume_anchor) << "\n"
       << "error_spatial_coeff = " << fmt_real(p.error_model.spatial_coeff) << "\n"

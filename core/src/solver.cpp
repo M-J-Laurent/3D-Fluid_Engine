@@ -79,8 +79,10 @@ void Solver::configure_periodicity() {
     // lattice tiles the period exactly (particles per m^3 stays 1/V across the
     // face). Exact while no support reaches its own image: L > 2 h.
     periodic_ = Periodicity{};
-    const bool want[3] = {params_.periodic_x, false, params_.periodic_z};
-    if (want[0] || want[2]) {
+    const bool want[3] = {params_.periodic_x, params_.periodic_y, params_.periodic_z};
+    if (params_.periodic_y && params_.gravConstant != 0)
+        std::fprintf(stderr, "periodic_y with gravity: the water falls forever (meant for gravConstant = 0)\n");
+    if (want[0] || want[1] || want[2]) {
         if (adaptive_) {
             std::fprintf(stderr, "periodic boundaries are not supported with adaptive resolution yet: ignored\n");
         } else {
@@ -88,12 +90,12 @@ void Solver::configure_periodicity() {
             const Vec3 o = lattice_origin();
             long long n[3];
             lattice_extent(n);
-            for (int a = 0; a < 3; a += 2) {
+            for (int a = 0; a < 3; ++a) {
                 if (!want[a]) continue;
                 const real L = (n[a] + 1) * s;
                 if (!(L > 2 * spec_.smoothing_radius * (1 + 1e-9))) {
                     std::fprintf(stderr, "periodic along %s ignored: period %.3g m is not longer than 2 h = %.3g m\n",
-                                 a == 0 ? "x" : "z", L, 2 * spec_.smoothing_radius);
+                                 a == 0 ? "x" : (a == 1 ? "y" : "z"), L, 2 * spec_.smoothing_radius);
                     continue;
                 }
                 periodic_.lo[a] = o[a] - 0.5 * s;
@@ -544,8 +546,9 @@ void Solver::build_container_walls(int layers) {
     // Periodic axes have no walls on their faces: the floor (and the other
     // walls) just span the period, and pairs across the face use the image.
     const long long px = periodic_.length[0] > 0 ? 0 : layers, pz = periodic_.length[2] > 0 ? 0 : layers;
+    const long long py = periodic_.length[1] > 0 ? 0 : layers;
     for (long long ix = -px; ix <= n[0] + px; ++ix)
-        for (long long iy = -layers; iy <= n[1]; ++iy)
+        for (long long iy = -py; iy <= n[1]; ++iy)
             for (long long iz = -pz; iz <= n[2] + pz; ++iz) {
                 const bool inside = ix >= 0 && ix <= n[0] && iy >= 0 && iz >= 0 && iz <= n[2];
                 if (inside) continue;
@@ -738,6 +741,7 @@ void Solver::evaluate() {
     add_pressure_acceleration();
     add_viscous_acceleration();
     add_surface_tension_acceleration();
+    add_vorticity_confinement();
     add_body_acceleration();
     attract_repulse_particles();
     add_wall_repulsion();
@@ -1419,6 +1423,63 @@ void Solver::add_surface_tension_acceleration() {
     }
 }
 
+void Solver::add_vorticity_confinement() {
+    const real eps = params_.vorticity_confinement;
+    if (!(eps > 0)) return;
+    // w_i = curl v = sum_j V_j grad_i W_ij x (v_j - v_i)   (SPH difference form; walls
+    // count with their no-slip velocity, so boundary-layer vorticity is seen),
+    // eta_i = grad |w| = sum_j V_j (|w_j| - |w_i|) grad_i W_ij,
+    // a_i = eps h_i |w_i| (N_i x w_i), N = eta / |eta|: pushes fluid around
+    // concentrated vortices so they spin up against numerical dissipation.
+    // The h |w| factor makes it an acceleration (m/s^2) that vanishes as h -> 0.
+    const int n = num_of_particles();
+    const auto& idx = neighbors.neighbor_indices;
+    const auto& off = neighbors.neighbor_offsets;
+    const auto& bidx = boundary_neighbors.neighbor_indices;
+    const auto& boff = boundary_neighbors.neighbor_offsets;
+    const bool walls = boff.size() == static_cast<size_t>(n) + 1;
+    const real density_floor = params_.target_density * 0.1;
+    const bool noslip = boundary_noslip_velocities_.size() == boundary_positions.size();
+    auto grad_w = [](const KernelSet& k, const Vec3& xij, real r) { return r > 0 ? xij * (k.spiky_grad(r) / r) : Vec3{}; };
+    vorticity_.resize(n);
+#pragma omp parallel for schedule(dynamic, 64)
+    for (int i = 0; i < n; ++i) {
+        if (!act(i)) continue;
+        Vec3 w{};
+        for (int k = off[i]; k < off[i + 1]; ++k) {
+            const int j = idx[k];
+            const Vec3 xij = pv(positions[i], positions[j]);
+            w += cross(grad_w(K(i, j), xij, xij.length()), velocities[j] - velocities[i]) *
+                 (masses[j] / std::max(densities[j], density_floor));
+        }
+        if (walls)
+            for (int k = boff[i]; k < boff[i + 1]; ++k) {
+                const int b = bidx[k];
+                const Vec3 xib = pv(positions[i], boundary_positions[b]);
+                const Vec3 vb = noslip ? boundary_noslip_velocities_[b] : boundary_velocities_[b];
+                w += cross(grad_w(KW(i, b), xib, xib.length()), vb - velocities[i]) *
+                     (boundary_masses[b] / params_.target_density);
+            }
+        vorticity_[i] = w;
+    }
+#pragma omp parallel for schedule(dynamic, 64)
+    for (int i = 0; i < n; ++i) {
+        if (!act(i)) continue;
+        const real wi = vorticity_[i].length();
+        if (wi <= 0) continue;
+        Vec3 eta{};
+        for (int k = off[i]; k < off[i + 1]; ++k) {
+            const int j = idx[k];
+            const Vec3 xij = pv(positions[i], positions[j]);
+            eta += grad_w(K(i, j), xij, xij.length()) *
+                   ((vorticity_[j].length() - wi) * masses[j] / std::max(densities[j], density_floor));
+        }
+        const real el = eta.length();
+        if (el <= 1e-12) continue;
+        accelerations[i] += cross(eta / el, vorticity_[i]) * (eps * K(i, i).h * wi);
+    }
+}
+
 void Solver::add_body_acceleration() {
     // Gravity plus the uniform body force (params.body_force, drives periodic flows).
     const int n = num_of_particles();
@@ -1809,7 +1870,7 @@ void Solver::add_wall_repulsion() {
             push(x.x - lo.x, 0, +1);
             push(hi.x - x.x, 0, -1);
         }
-        push(x.y - lo.y, 1, +1);  // floor; no ceiling
+        if (periodic_.length[1] == 0) push(x.y - lo.y, 1, +1);  // floor; no ceiling
         if (periodic_.length[2] == 0) {
             push(x.z - lo.z, 2, +1);
             push(hi.z - x.z, 2, -1);

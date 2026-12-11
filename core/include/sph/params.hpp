@@ -159,6 +159,14 @@ struct SimParams {
     // Only acts with surface tension on. Negative = off (walls count as liquid
     // in the colour field: wetting undefined, the pre-2026-12-10 behaviour).
     real contact_angle = -1;
+    // Vorticity confinement (Steinhoff 1994; Fedkiw 2001; SPH: Macklin & Mueller
+    // 2013): a = eps h |w| (N x w), N = grad|w| / |grad|w||, w = curl v. NOT
+    // physics: it puts back rotational energy that numerical dissipation
+    // (mostly artificial viscosity) removed, so vortices live longer at coarse
+    // resolution. It scales with h, so it vanishes as particles shrink, but it
+    // adds energy the real fluid doesn't have: keep it 0 for accuracy work.
+    // Dimensionless; 0 = off.
+    real vorticity_confinement = 0;
     // Kernel-gradient correction (Bonet & Lok 1999): makes pressure gradients
     // and velocity divergences exact for linear fields. Without it the Spiky
     // gradient falls ~6% short on a lattice (+3.4% over-pressure at 1 m depth).
@@ -232,6 +240,9 @@ struct SimParams {
     // resolution yet. Bodies must not cross a periodic face.
     bool periodic_x = false;
     bool periodic_z = false;
+    // Periodic along y as well (no floor): only meaningful with gravConstant = 0,
+    // e.g. the fully periodic Taylor-Green vortex benchmark.
+    bool periodic_y = false;
     // Extra uniform body force per unit mass [m/s^2] on the fluid, added to
     // gravity (drives periodic flows: a channel current, Poiseuille).
     Vec3 body_force{0, 0, 0};

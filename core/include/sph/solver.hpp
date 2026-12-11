@@ -242,6 +242,7 @@ public:
     void add_pressure_acceleration();
     void add_viscous_acceleration();  // physical mu + artificial viscosity
     void add_surface_tension_acceleration();
+    void add_vorticity_confinement();  // params.vorticity_confinement (numerical, off by default)
     void add_body_acceleration();     // gravity
     void attract_repulse_particles();  // interaction force field (adds acceleration)
     Vec3 interaction_acceleration(int i) const;  // that field at fluid particle i (a body force)
@@ -310,6 +311,7 @@ private:
     std::vector<Vec3> x0_, v0_, kx_, kv_;
     std::vector<real> rho0_, krho_;
     std::vector<Vec3> surface_normals_;  // CSF colour gradient
+    std::vector<Vec3> vorticity_;        // curl v per particle (vorticity confinement)
     std::vector<Vec3> contact_wall_;     // wall adhesion: solid normal into the fluid x blend weight (per evaluation)
     std::vector<Mat3> kernel_correction_;
     std::vector<Vec3> shifting_velocity_;  // per fluid particle, from the last evaluate()

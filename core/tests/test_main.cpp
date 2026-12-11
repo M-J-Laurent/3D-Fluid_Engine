@@ -936,6 +936,68 @@ void test_contact_angle_droplet() {
     CHECK(std::fabs(a120 - 120) < 25);
 }
 
+// 2D Taylor-Green vortex in a fully periodic box (no walls, g = 0):
+//   u = U sin(kx) cos(ky), v = -U cos(kx) sin(ky), k = 2 pi / L,
+// kinetic energy decays as exp(-4 nu k^2 t). The fitted rate gives the
+// scheme's EFFECTIVE viscosity: real + artificial + any other dissipation.
+double taylor_green_nu_eff(double vc, bool verbose) {
+    SimParams p;
+    p.order_of_inacuracy = 25.0;  // spacing ~0.067 m
+    const FluidSpec fs = FluidSpec::water(p.order_of_inacuracy, p.smoothing_rad_mult);
+    const int cells = 12;  // L = 12 spacings ~0.8 m (> 2 h)
+    const double w = (cells - 1) * fs.particle_spacing + 2 * fs.inacurate_radius + 1e-6;
+    p.boundary_dim = {w, w, w};
+    p.boundary_pos = {0, 0, 0};
+    p.fluid_dim = {w, w, w};
+    p.fluid_pos = {0, 0, 0};
+    p.periodic_x = p.periodic_y = p.periodic_z = true;
+    p.gravConstant = 0;
+    p.dynamic_viscosity = 1.0;  // nu 1e-3
+    const double U = 0.1;
+    p.characteristic_speed = U;
+    p.vorticity_confinement = vc;
+    p.calibrate_time_error = false;
+    p.max_substeps = 100000;
+    Solver s(p);
+    s.generate_water();
+    const Periodicity& per = s.periodicity();
+    const double L = per.length[0], k = 2 * PI / L;
+    for (int i = 0; i < s.num_of_particles(); ++i) {
+        const double x = s.positions[i].x - per.lo[0], y = s.positions[i].y - per.lo[1];
+        s.velocities[i] = {U * std::sin(k * x) * std::cos(k * y), -U * std::cos(k * x) * std::sin(k * y), 0};
+        // matching pressure field, so the start is free of acoustic transients
+        const double pr = p.target_density * U * U / 4 * (std::cos(2 * k * x) + std::cos(2 * k * y));
+        s.densities[i] = s.density_from_pressure(pr);
+    }
+    RealtimeDriver d(s);
+    auto ke_at = [&](double t) {
+        while (s.time < t - 1e-9) d.tick(1.0 / 60);
+        return s.compute_stats().kinetic_energy;
+    };
+    const double t1 = 0.5, t2 = 2.0;
+    const double e1 = ke_at(t1), e2 = ke_at(t2);
+    const double nu_eff = std::log(e1 / e2) / (4 * k * k * (t2 - t1));
+    const double nu = p.dynamic_viscosity / p.target_density;
+    if (verbose)
+        std::printf("  vorticity_confinement %.2f: KE %.4g -> %.4g J over %.1f s; effective nu %.3g = %.2f x real (%d particles)\n",
+                    vc, e1, e2, t2 - t1, nu_eff, nu_eff / nu, s.num_of_particles());
+    return nu_eff / nu;
+}
+
+void test_taylor_green_dissipation() {
+    // Measures numerical dissipation (artificial viscosity etc.) on the standard
+    // benchmark, and that vorticity confinement counteracts it.
+    // Measured (dial 25, 12^3, auto alpha), effective nu / real for eps
+    // 0 / 0.005 / 0.01 / 0.02 / 0.05 / 0.1 / 0.5: 1.33 / 1.31 / 1.29 / 1.26 /
+    // 1.14 / 0.88 / -0.62 (energy grows). The open channel gives 1.35 at eps 0.
+    const double off = taylor_green_nu_eff(0, true);
+    const double on = taylor_green_nu_eff(0.05, true);
+    CHECK(off > 0.9);           // never less dissipative than the real fluid
+    CHECK(off < 10);            // and the vortex is not destroyed
+    CHECK(on < off - 0.1);      // confinement puts energy back
+    CHECK(on > 0.5);            // ... without spinning the flow up
+}
+
 void test_integrator_orders() {
     // Each integrator must reach (about) its textbook order on a moving scene.
     // Verlet was stuck at 1.0 before velocity-dependent forces, XSPH and the
@@ -1405,6 +1467,7 @@ const TestCase kTests[] = {
     {"periodic_still_water", test_periodic_still_water},
     {"periodic_channel_flow", test_periodic_channel_flow},
     {"contact_angle_droplet", test_contact_angle_droplet},
+    {"taylor_green_dissipation", test_taylor_green_dissipation},
     {"variable_h_neighbors", test_variable_h_neighbors},
     {"leveled_neighbors", test_leveled_neighbors},
     {"hash_extreme_positions", test_hash_extreme_positions},

@@ -268,16 +268,32 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
         b.sources.push_back(e);
     }
 
-    if (p.periodic_x || p.periodic_z) {
+    if (p.periodic_x || p.periodic_y || p.periodic_z) {
         ErrorSource e;
         e.name = "periodic boundaries";
-        e.knob = "periodic_x / periodic_z";
-        e.setting = std::string("periodic along") + (p.periodic_x ? " x" : "") + (p.periodic_z ? " z" : "") +
+        e.knob = "periodic_x / periodic_y / periodic_z";
+        e.setting = std::string("periodic along") + (p.periodic_x ? " x" : "") + (p.periodic_y ? " y" : "") + (p.periodic_z ? " z" : "") +
                     (p.max_refine_level > 0 ? " (IGNORED: not with adaptive resolution)" : "");
         e.estimate = 0;
         e.basis = ErrorBasis::THEORY;
         e.note = "exact (minimum-image pairs) while the period exceeds 2 h; it models an infinitely repeating "
                  "domain, so disturbances that wrap around (wakes) re-enter: make the period long enough";
+        b.sources.push_back(e);
+    }
+
+    {
+        // Vorticity confinement: a manual, numerical knob (no auto: it adds
+        // energy the real fluid doesn't have). Measured on the Taylor-Green
+        // vortex (test taylor_green_dissipation).
+        ErrorSource e;
+        e.name = "vorticity confinement";
+        e.knob = "vorticity_confinement";
+        e.setting = p.vorticity_confinement > 0 ? fmt("eps %.3g (energy injection, not physics)", p.vorticity_confinement)
+                                                : std::string("off");
+        e.estimate = -1;
+        e.basis = ErrorBasis::UNQUANTIFIED;
+        e.note = "Taylor-Green, dial 25: effective nu/real 1.33 at 0 (artificial viscosity), 1.14 at 0.05, 0.88 at "
+                 "0.1 (less dissipative than water), spins the flow up at 0.5; case-dependent, scales with h";
         b.sources.push_back(e);
     }
 

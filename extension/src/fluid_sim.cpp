@@ -1,4 +1,4 @@
-﻿#include "fluid_sim.hpp"
+#include "fluid_sim.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -418,6 +418,17 @@ void FluidSim::open_log() {
     const std::string p = to_std(path);
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(p).parent_path(), ec);
+    if (!log_rotated_) {
+        // Keep the previous session (runs/interaction_log.prev.txt + .cfg): starting
+        // Godot again right after a bad session would otherwise overwrite it.
+        log_rotated_ = true;
+        const std::filesystem::path fp(p);
+        const std::filesystem::path prev = fp.parent_path() / (fp.stem().string() + ".prev" + fp.extension().string());
+        if (std::filesystem::exists(fp, ec)) {
+            std::filesystem::rename(fp, prev, ec);
+            std::filesystem::rename(p + ".cfg", prev.string() + ".cfg", ec);
+        }
+    }
     std::ofstream(p + ".cfg") << sph::dump_params(params_);  // resolved parameters
     log_ = std::make_unique<std::ofstream>(p);
     if (!*log_) {
@@ -692,6 +703,7 @@ Dictionary FluidSim::get_stats() const {
     d["avg_neighbors"] = stats_.avg_neighbors;
     d["above_domain"] = stats_.above_domain;
     d["wall_contacts"] = solver_->last_wall_contacts;  // penetration guard activity (0 in calm flow)
+    d["volume_anchor"] = solver_->last_anchor_active;  // particles the volume anchor corrected (0 in still water)
     d["non_finite"] = stats_.non_finite;
     d["max_compression"] = stats_.max_compression;
     d["mach_number"] = stats_.mach_number;

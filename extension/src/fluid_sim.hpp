@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 // FluidSim: Godot node that runs the C++ SPH core and renders it.
 //
 // Physics runs in _physics_process through sph::RealtimeDriver (fixed delta,
@@ -147,6 +147,7 @@ private:
     String interaction_log_;
     std::unique_ptr<std::ofstream> log_;
     int64_t tick_ = 0;  // _physics_process calls since the session started (paused ones too)
+    bool log_rotated_ = false;  // the previous session's log was kept as <name>.prev<ext> (once per node)
     void open_log();
     void log_line(const std::string& line);
 

@@ -8,9 +8,11 @@
 // per tick through the same RealtimeDriver, so a bug seen in Godot can be
 // traced without the editor or the renderer.
 //
-// usage: sph_replay <log> [--every TICKS] [--until TICK] [--threads N]
+// usage: sph_replay <log> [--every TICKS] [--until TICK] [--threads N] [--dump CSV]
+// --dump writes the final fluid state (id, x, v, rho, p, kernel-sum density, near-surface weight).
 // Prints one health line every TICKS ticks (default 600 = 10 s at 60 Hz).
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -48,6 +50,30 @@ double interior_ratio(const sph::Solver& s) {
     return r[r.size() / 2];
 }
 
+// Median nearest-neighbour distance over all fluid particles (brute force; skipped
+// above 20k particles). Compared with its initial value it measures the spacing
+// the water actually has, independent of the smoothing length and of the surface.
+double median_nn(const sph::Solver& s) {
+    const int n = s.num_of_particles();
+    if (n < 2 || n > 20000) return 0;
+    std::vector<double> d(n);
+#pragma omp parallel for
+    for (int i = 0; i < n; ++i) {
+        double best = 1e300;
+        for (int j = 0; j < n; ++j)
+            if (j != i) best = std::min(best, distance_squared(s.positions[i], s.positions[j]));
+        d[i] = std::sqrt(best);
+    }
+    std::nth_element(d.begin(), d.begin() + n / 2, d.end());
+    return d[n / 2];
+}
+
+double mean_y(const sph::Solver& s) {
+    double m = 0;
+    for (const auto& x : s.positions) m += x.y;
+    return s.positions.empty() ? 0 : m / s.positions.size();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -57,6 +83,7 @@ int main(int argc, char** argv) {
     }
     const std::string log_path = argv[1];
     long long every = 600, until = -1;
+    std::string dump_path;
     int threads = 0;
     for (int a = 2; a < argc; ++a) {
         const std::string k = argv[a];
@@ -64,6 +91,7 @@ int main(int argc, char** argv) {
         if (k == "--every") every = std::max(1LL, std::atoll(next().c_str()));
         else if (k == "--until") until = std::atoll(next().c_str());
         else if (k == "--threads") threads = std::atoi(next().c_str());
+        else if (k == "--dump") dump_path = next();
     }
     std::printf("runtime: %s\n", sph::apply_runtime_defaults(threads, true).c_str());
 
@@ -110,16 +138,19 @@ int main(int argc, char** argv) {
     const double dt = 1.0 / p.physics_hz;
     const sph::Vec3 lo = p.boundary_pos - p.boundary_dim * 0.5, hi = p.boundary_pos + p.boundary_dim * 0.5;
 
+    double nn0 = 0, y0 = 0;
     auto report = [&](long long tick) {
         const sph::SimStats st = solver->compute_stats();
+        const double nn = median_nn(*solver), my = mean_y(*solver);
+        if (nn0 == 0) { nn0 = nn; y0 = my; }
         int outside = 0;
         for (const auto& x : solver->positions)
             if (!(x.x > lo.x && x.x < hi.x && x.z > lo.z && x.z < hi.z && x.y > lo.y)) ++outside;
-        std::printf("tick %7lld  t=%7.2f %s  KE=%9.1f  top=%6.2f  vmax=%5.2f  outside=%d  wall_guard=%d  "
-                    "rho[%.0f,%.0f]  interior_volume_ratio=%.3f%s\n",
+        std::printf("tick %7lld  t=%7.2f %s  KE=%9.1f  top=%6.2f  vmax=%5.2f  outside=%d  wall_guard=%d  anchor=%d  "
+                    "rho[%.0f,%.0f]  mean_y=%+.3f  nn/nn0=%.3f  interior_volume_ratio=%.3f%s\n",
                     tick, solver->time, driver->play_state == sph::RealtimeDriver::PlayState::PAUSED ? "P" : " ",
-                    st.kinetic_energy, st.top_y, st.max_speed, outside, solver->last_wall_contacts, st.min_density,
-                    st.max_density, interior_ratio(*solver), st.non_finite ? "  NON-FINITE" : "");
+                    st.kinetic_energy, st.top_y, st.max_speed, outside, solver->last_wall_contacts, solver->last_anchor_active, st.min_density,
+                    st.max_density, my - y0, nn0 > 0 ? nn / nn0 : 0.0, interior_ratio(*solver), st.non_finite ? "  NON-FINITE" : "");
         std::fflush(stdout);
         return st.non_finite == 0;
     };
@@ -149,6 +180,19 @@ int main(int argc, char** argv) {
     report(until);
     double checksum = 0;  // order-independent fingerprint of the final state
     for (const auto& x : solver->positions) checksum += x.x + 2 * x.y + 3 * x.z;
+    if (!dump_path.empty()) {
+        std::ofstream o(dump_path);
+        o << "id,x,y,z,vx,vy,vz,rho,p,kernel_rho,near_surface\n";
+        const auto& ns = solver->near_surface();
+        for (int i = 0; i < solver->num_of_particles(); ++i) {
+            const auto& x = solver->positions[i];
+            const auto& v = solver->velocities[i];
+            o << solver->particle_ids[i] << ',' << x.x << ',' << x.y << ',' << x.z << ',' << v.x << ',' << v.y << ',' << v.z << ','
+              << solver->densities[i] << ',' << solver->pressures[i] << ',' << solver->kernel_density(i) << ','
+              << (static_cast<size_t>(i) < ns.size() ? ns[i] : 0.0) << '\n';
+        }
+        std::printf("dumped %d particles to %s\n", solver->num_of_particles(), dump_path.c_str());
+    }
     std::printf("final: t=%.6f  particles=%d  position checksum %.6f\n", solver->time, solver->num_of_particles(),
                 checksum);
     return 0;

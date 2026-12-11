@@ -211,6 +211,9 @@ public:
     // Particles the wall-repulsion guard acted on in the last evaluation (0 in
     // calm flow; > 0 means splashes reached into the wall's half-spacing).
     int last_wall_contacts = 0;
+    // Particles whose density the volume anchor corrected in the last evaluation
+    // (mismatch beyond params.volume_anchor). 0 in still water.
+    int last_anchor_active = 0;
     // Diagnostics: kernel-sum (geometric) density of fluid particle i from the
     // last evaluation's neighbour lists (walls included), and the smooth
     // near-free-surface weight (1 within one support of the surface, 0 deep).
@@ -242,7 +245,8 @@ public:
     void attract_repulse_particles();  // interaction force field (adds acceleration)
     Vec3 interaction_acceleration(int i) const;  // that field at fluid particle i (a body force)
     void add_wall_repulsion();  // penetration guard at the container walls (params.wall_repulsion)
-    void compute_density_rates();     // continuity + delta-SPH
+    void compute_density_rates();     // continuity + delta-SPH (+ volume anchor)
+    void build_volume_anchor_table();  // kernel fill F(R) of a half-space lattice (volume anchor)
     void compute_kernel_correction();  // L_i matrices (Bonet & Lok); identity when off
     // Per-particle correction matrix from the last evaluate() (identity = none).
     const std::vector<Mat3>& kernel_correction() const { return kernel_correction_; }
@@ -358,6 +362,10 @@ private:
     void compute_activity();
     uint64_t rng_state_;
     real particle_mass_ = 0;
+    // Volume anchor table: normalized first moment R (ascending) -> kernel fill
+    // F = Gamma / Gamma_full, from a lattice cut by a flat free surface.
+    std::vector<real> anchor_R_, anchor_F_;
+    real anchor_full_ = 0;  // Gamma of a full lattice support (Poly6, V = m / rho0)
     real tait_B_ = 0;
     real initial_surface_y_ = 0;
 };

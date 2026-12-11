@@ -231,16 +231,27 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
         b.sources.push_back(e);
     }
     {
+        // Auto: 1% of rho0 with CONTINUITY. Above the hydrostatic compression
+        // of any auto-c scene (g L / c^2 <= 0.5% at Mach 0.1) and lattice
+        // disorder, so still water never feels it; far below the drift it
+        // stops (10-20% in seconds of stirring at coarse dials).
+        const bool cont = p.density_mode == DensityMode::CONTINUITY;
+        if (p.auto_knobs.volume_anchor) p.volume_anchor = cont ? 0.01 : 0.0;
+        if (!cont) p.volume_anchor = 0;
         ErrorSource e;
         e.name = "volume drift (violent flows)";
-        e.knob = "density_mode";
-        const bool cont = p.density_mode == DensityMode::CONTINUITY;
-        e.setting = cont ? "CONTINUITY: density is accumulated, not tied to particle spacing"
-                         : "SUMMATION: density is computed from spacing, cannot drift";
-        e.estimate = -1;
+        e.knob = "density_mode + volume_anchor";
+        e.setting = !cont ? std::string("SUMMATION: density is computed from spacing, cannot drift")
+                    : p.volume_anchor > 0
+                        ? fmt("CONTINUITY + truncation-aware anchor beyond %.3g%% of rho0", 100 * p.volume_anchor)
+                        : std::string("CONTINUITY, no anchor: density is accumulated, not tied to particle spacing");
+        e.automatic = p.auto_knobs.volume_anchor && p.auto_knobs.density_mode;
+        e.estimate = -1;  // not fed to the planner until calibrated
         e.basis = ErrorBasis::UNQUANTIFIED;
-        e.note = cont ? "measured (interact tool, 60 s stirring): +4.4% at dial 27, +2.5% at 26.5 (shrinks ~linearly with spacing)"
-                      : "pressure noise ~1-2 kPa instead";
+        e.note = !cont ? "pressure noise ~1-2 kPa instead"
+                 : p.volume_anchor > 0
+                     ? "free-surface offsets mixed into the bulk; anchored to the tolerance (bound on the residual swelling)"
+                     : "measured (replayed Godot session, dial 27): +10% volume in 4 s of interaction, density still reads rho0";
         b.sources.push_back(e);
     }
     {

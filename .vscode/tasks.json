@@ -33,6 +33,14 @@
 
     // ===================== Headless sim runs =====================
     {
+      // Replays the last Godot session (FluidSim records it to runs/interaction_log.txt).
+      "label": "sim: replay last Godot session",
+      "type": "shell",
+      "command": "${workspaceFolder}/build/release/core/sph_replay.exe runs/interaction_log.txt",
+      "dependsOn": "core: build (release)",
+      "problemMatcher": []
+    },
+    {
       "label": "sim: run default (10 s, log only)",
       "type": "shell",
       "command": "${workspaceFolder}/build/release/core/sph_run.exe --config configs/default.cfg --frames 600",

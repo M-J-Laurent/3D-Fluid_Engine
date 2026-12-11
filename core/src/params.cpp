@@ -209,6 +209,7 @@ const std::map<std::string, Setter>& setters() {
         {"characteristic_speed", real_field(&SimParams::characteristic_speed)},
         {"interactive", bool_field(&SimParams::interactive)},
         {"wall_repulsion", bool_field(&SimParams::wall_repulsion)},
+        {"volume_anchor", auto_real_field(&SimParams::volume_anchor, &AutoKnobs::volume_anchor)},
         {"error_spatial_coeff", model_field(&ErrorModelParams::spatial_coeff)},
         {"error_spatial_order", model_field(&ErrorModelParams::spatial_order)},
         {"error_time_coeff_SYMPLECTIC_EULER", [](SimParams& p, const std::string& v) { return parse_real(v, p.error_model.time[0].coeff); }},
@@ -403,6 +404,7 @@ std::string dump_params(const SimParams& p) {
       << "characteristic_speed = " << fmt_real(p.characteristic_speed) << "\n"
       << "interactive = " << (p.interactive ? "true" : "false") << "\n"
       << "wall_repulsion = " << (p.wall_repulsion ? "true" : "false") << "\n"
+      << "volume_anchor = " << knob(p.auto_knobs.volume_anchor, p.volume_anchor) << "\n"
       << "error_spatial_coeff = " << fmt_real(p.error_model.spatial_coeff) << "\n"
       << "error_spatial_order = " << fmt_real(p.error_model.spatial_order) << "\n"
       << "error_time_coeff_SYMPLECTIC_EULER = " << fmt_real(p.error_model.time[0].coeff) << "\n"

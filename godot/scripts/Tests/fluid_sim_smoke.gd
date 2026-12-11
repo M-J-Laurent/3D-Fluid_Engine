@@ -18,6 +18,8 @@ func _initialize():
 		return
 	var scene: Node = load("res://scenes/fluid_sim.tscn").instantiate()
 	fluid = scene.get_node("FluidSim")
+	# Don't record: the scene's log is the user's last interactive session.
+	fluid.interaction_log = ""
 	# Render scale: show the tank at 1/2 size, shifted. The physics must not change.
 	fluid.scale = Vector3(0.5, 0.5, 0.5)
 	fluid.position = Vector3(10, 2, -3)

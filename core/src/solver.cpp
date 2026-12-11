@@ -69,6 +69,48 @@ Solver::Solver(const SimParams& params)
     tait_B_ = params_.target_density * params_.speed_of_sound * params_.speed_of_sound / params_.tait_gamma;
     params_.max_refine_level = std::clamp(params_.max_refine_level, 0, kMaxRefineLevel);
     adaptive_ = params_.max_refine_level > 0;
+    build_volume_anchor_table();
+}
+
+void Solver::build_volume_anchor_table() {
+    // A particle at the origin of the cubic lattice (spacing s), with the
+    // lattice filled up to layer k (points with vertical index <= k) and empty
+    // above: a flat free surface k layers over the particle. For each k, from
+    // fully covered down to the particle sitting one layer above the water:
+    //   Gamma = sum_j V_j W_ij (self included),  M = sum_j V_j (x_j - x_i) W_ij,
+    //   R = |M| / (H Gamma)  (H = kernel support),  F = Gamma / Gamma_full.
+    // R and F are both unchanged if the lattice is uniformly stretched (all V
+    // scale together), so R identifies how much of the support is cut off by
+    // the surface and F is the kernel sum that cut-off alone explains.
+    anchor_R_.clear();
+    anchor_F_.clear();
+    const real s = spec_.particle_spacing, H = spec_.smoothing_radius;
+    const real v0 = particle_mass_ / params_.target_density;
+    const int n = static_cast<int>(std::ceil(H / s));
+    auto layer = [&](int k, real* gamma, real* moment) {
+        real g = v0 * kernels_.poly6(0), m = 0;
+        for (int a = -n; a <= n; ++a)
+            for (int b = -n; b <= n; ++b)
+                for (int c = -n; c <= std::min(k, n); ++c) {
+                    if (a == 0 && b == 0 && c == 0) continue;
+                    const real w = v0 * kernels_.poly6(s * std::sqrt(real(a * a + b * b + c * c)));
+                    g += w;
+                    m += w * c * s;
+                }
+        *gamma = g;
+        *moment = std::fabs(m);
+    };
+    real g = 0, m = 0;
+    layer(n, &g, &m);
+    anchor_full_ = g;
+    for (int k = n; k >= -1; --k) {
+        layer(k, &g, &m);
+        const real R = m / (H * g);
+        if (anchor_R_.empty() || R > anchor_R_.back() + 1e-12) {
+            anchor_R_.push_back(R);
+            anchor_F_.push_back(g / anchor_full_);
+        }
+    }
 }
 
 real Solver::min_smoothing_length() const {
@@ -1355,19 +1397,42 @@ void Solver::compute_density_rates() {
     const bool shifting = params_.particle_shifting > 0 && shifting_velocity_.size() == static_cast<size_t>(n);
     auto transport = [&](int k) { return shifting ? velocities[k] + shifting_velocity_[k] : velocities[k]; };
 
+    // Volume anchor (params.volume_anchor, see params.hpp). Gamma and the first
+    // moment use rest volumes V = m / rho0 and the Poly6 kernel, like the
+    // summation density; the table F(R) comes from build_volume_anchor_table.
+    // Only the mismatch beyond the tolerance acts (C1 soft threshold, so it is
+    // smooth), relaxed over 40 acoustic crossings of the support (40 H / c;
+    // replayed Godot session, dial 27: 20, 40 and 80 all restore the volume to
+    // within 0.2 cm of mean height, 10 diverged at 7.6 s).
+    // Gated off where the half-space model can't describe the particle: thin
+    // sheets and spray (implied stretch beyond +-25..40%, or R past the table)
+    // and particles whose h is still relaxing after a split.
+    const real rho0 = params_.target_density;
+    const real tol = params_.volume_anchor;
+    const bool anchor = tol > 0 && params_.density_mode == DensityMode::CONTINUITY && anchor_R_.size() >= 2;
+    const real r_max = anchor ? anchor_R_.back() : 0;
+    int anchor_active = 0;
+
     auto grad_w = [](const KernelSet& k, const Vec3& xij, real r) { return r > 0 ? xij * (k.spiky_grad(r) / r) : Vec3{}; };
-#pragma omp parallel for schedule(dynamic, 64)  // multirate: active particles cluster in index ranges
+#pragma omp parallel for schedule(dynamic, 64) reduction(+ : anchor_active)  // multirate: active particles cluster in index ranges
     for (int i = 0; i < n; ++i) {
         if (!act(i)) continue;  // multirate: inactive particles keep their last derivatives
         const Vec3 xi = positions[i];
         const Vec3 vi = transport(i);
         real d = 0, diffusion = 0;
+        real gamma = anchor ? masses[i] / rho0 * K(i, i).poly6(0) : 0;
+        Vec3 moment{};
         for (int k = off[i]; k < off[i + 1]; ++k) {
             const int j = idx[k];
             const Vec3 xij = xi - positions[j];
             const real r = xij.length();
             const Vec3 gw = grad_w(K(i, j), xij, r);
             d += masses[j] * (vi - transport(j)).dot(gw);
+            if (anchor) {
+                const real w = masses[j] / rho0 * K(i, j).poly6(r);
+                gamma += w;
+                moment -= xij * w;
+            }
             if (delta_c > 0) {
                 const real hs = 0.5 * K(i, j).h;  // smoothing length = half the pair's support
                 const real rho_h = -hydro * (positions[j].y - xi.y);
@@ -1384,11 +1449,39 @@ void Solver::compute_density_rates() {
             for (int k = boff[i]; k < boff[i + 1]; ++k) {
                 const int b = bidx[k];
                 const Vec3 xib = xi - boundary_positions[b];
-                const Vec3 gwb = grad_w(KW(i, b), xib, xib.length());
+                const real rb = xib.length();
+                const Vec3 gwb = grad_w(KW(i, b), xib, rb);
                 d += boundary_masses[b] * (vi - boundary_velocities_[b]).dot(gwb);
+                if (anchor) {
+                    const real w = boundary_masses[b] / rho0 * KW(i, b).poly6(rb);
+                    gamma += w;
+                    moment -= xib * w;
+                }
             }
-        density_rates[i] = d + delta_c * diffusion;
+        real rate = d + delta_c * diffusion;
+        const real Hi = K(i, i).h;
+        const bool nominal_h = !adaptive_ || std::fabs(smoothing_lengths[i] - smoothing_length_of_level(levels[i])) <= 1e-3 * Hi;
+        if (anchor && nominal_h && gamma > 0) {
+            const real R = moment.length() / (Hi * gamma);
+            if (R < r_max) {
+                const size_t u = std::upper_bound(anchor_R_.begin(), anchor_R_.end(), R) - anchor_R_.begin();
+                const real t = (R - anchor_R_[u - 1]) / (anchor_R_[u] - anchor_R_[u - 1]);
+                const real fill = anchor_F_[u - 1] + t * (anchor_F_[u] - anchor_F_[u - 1]);
+                const real geo = rho0 * gamma / (anchor_full_ * fill);  // density the spacing implies
+                const real conf = (1 - smoothstep(0.25, 0.4, std::fabs(geo / rho0 - 1))) *
+                                  (1 - smoothstep(0.85 * r_max, r_max, R));
+                const real e = (densities[i] - geo) / rho0;
+                const real a = std::fabs(e);
+                const real f = a > 2 * tol ? a - 1.5 * tol : (a > tol ? (a - tol) * (a - tol) / (2 * tol) : 0);
+                if (f > 0 && conf > 0) {
+                    rate -= std::copysign(f, e) * rho0 * conf * c / (160 * Hi);
+                    ++anchor_active;
+                }
+            }
+        }
+        density_rates[i] = rate;
     }
+    last_anchor_active = anchor_active;
 }
 
 void Solver::compute_xsph() {

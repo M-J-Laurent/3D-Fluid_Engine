@@ -83,6 +83,7 @@ struct AutoKnobs {
     bool kernel_correction = true;
     bool surface_tension = true;
     bool particle_shifting = true;
+    bool volume_anchor = true;
 };
 
 // Calibration constants of the error models (see accuracy.hpp). The default
@@ -216,6 +217,19 @@ struct SimParams {
     // spacing from the wall surface (its rest layer sits at 0.5), so still water
     // and the calibrations are untouched. Smooth and position-only (conservative).
     bool wall_repulsion = true;
+    // Truncation-aware volume anchor (CONTINUITY only). Continuity density is
+    // the time integral of the kernel sum, so every particle carries a fixed
+    // offset rho - sum_j m_j W_ij: zero inside the fluid, the kernel deficit at
+    // the free surface. Stirring buries surface particles and their offset
+    // becomes over-pressure: the water swells while its density reads rho0
+    // (measured 2026-12-10: +10% in 4 s of interaction at dial 27). The anchor
+    // relaxes rho toward the geometric density sum_j m_j W_ij / F(R_i), where
+    // F is the kernel fill expected at the free surface for the particle's
+    // normalized first moment R_i (tabulated from a half-space lattice), but
+    // only by the part of the mismatch beyond this tolerance (fraction of rho0),
+    // so still water (hydrostatic compression, lattice disorder) is untouched.
+    // 0 = off; `auto` decides (see balance_accuracy).
+    real volume_anchor = 0;
     ErrorModelParams error_model;
 
     // --- Adaptive particle resolution (Adams et al. 2007; Vacondio et al. 2013/2016) ---

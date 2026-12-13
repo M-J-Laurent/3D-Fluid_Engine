@@ -1443,6 +1443,134 @@ void test_neutral_buoyancy_at_interface() {
     CHECK(std::fabs(shell / std::max(ns, 1) - 1050) < 30);
     CHECK(std::fabs(nf ? far_y / nf : 1.0) < 0.1);
 }
+// Body penetration guard contract: a fluid particle that got closer than 0.8
+// spacing to a body particle is pushed back out along the pair, and the body
+// receives exactly the opposite force (momentum conserved). (The original
+// leak, a thin free box whose fluid force collapsed, was a chaotic event that
+// no longer reproduces after round-off changes; with continuity density a
+// fast particle aimed at a gap is already repelled by its own rising pressure
+// before it arrives, at 5-40 m/s, guard or not.)
+void test_body_guard_contract() {
+    auto run = [](bool guard, Vec3* accel, Vec3* body_force, int* pushed) {
+        SimParams p;
+        p.order_of_inacuracy = 25.5;
+        const FluidSpec fs = FluidSpec::water(p.order_of_inacuracy, p.smoothing_rad_mult);
+        const double s = fs.particle_spacing, r = fs.inacurate_radius;
+        p.boundary_dim = {1.0, 1.6, 1.0};
+        p.boundary_pos = {0, 0, 0};
+        p.fluid_dim = {0, 0, 0};
+        p.gravConstant = 0;
+        p.characteristic_speed = 1;
+        const Vec3 o{-0.5 + r, -0.8 + r, -0.5 + r};
+        const double y_plate = o.y + 8 * s;
+        BodySpec plate;
+        plate.name = "plate";
+        plate.shape = BodyShape::BOX;
+        plate.center = {0, y_plate, 0};
+        plate.half = {0.5, 0.4 * s, 0.5};
+        p.bodies.push_back(plate);
+        p.body_repulsion = guard;
+        p.calibrate_time_error = false;
+        Solver sv(p);
+        sv.generate_water();
+        // 0.3 spacing above a plate particle: inside the guard range (0.8 s).
+        sv.add_particle({o.x + 5 * s, y_plate + 0.3 * s, o.z + 5 * s}, {}, sv.particle_mass());
+        sv.evaluate();
+        *accel = sv.accelerations[0];
+        *body_force = sv.bodies()[0].force_pressure;
+        *pushed = sv.last_body_guard;
+    };
+    Vec3 a_on, f_on, a_off, f_off;
+    int n_on = 0, n_off = 0;
+    run(true, &a_on, &f_on, &n_on);
+    run(false, &a_off, &f_off, &n_off);
+    const double m = FluidSpec::water(25.5, 4).inacurate_CubicMeter_per_molecule * 1000;
+    const Vec3 da = a_on - a_off, df = f_on - f_off;
+    std::printf("  particle 0.3 s above a plate particle: guard adds %.1f m/s^2 (up), body gets %.3f N (expected %.3f); "
+                "guard counted %d particle(s)\n",
+                da.y, df.y, -m * da.y, n_on);
+    CHECK(n_on == 1 && n_off == 0);
+    CHECK(da.y > 0 && std::fabs(da.x) < 1e-9 * da.y && std::fabs(da.z) < 1e-9 * da.y);  // straight out
+    CHECK_NEAR(df.y, -m * da.y, 1e-9 * m * da.y);                                        // exact reaction
+}
+void test_body_guard_idle_at_rest() {
+    // Still water around a submerged FIXED body: the guard must not act (it
+    // would bias buoyancy), and a resting FREE body has no contacts.
+    SimParams p = dam_break_params();
+    p.fluid_dim = p.boundary_dim;
+    p.fluid_dim.y = 0.8;
+    p.fluid_pos = {0, -0.2, 0};
+    BodySpec b;
+    b.name = "block";
+    b.shape = BodyShape::BOX;
+    b.center = {0, -0.3, 0};
+    b.half = {0.2, 0.15, 0.15};
+    p.bodies.push_back(b);
+    Solver s(p);
+    s.generate_water();
+    s.evaluate();
+    std::printf("  still water around a body: guard active on %d particles\n", s.last_body_guard);
+    CHECK(s.last_body_guard == 0);
+}
+
+// Dense FREE boxes dropped in a water tank (spacing ~0.08 m, boxes 4 particles
+// thick). Returns the final centre heights; floor surface at y = -1.
+std::vector<double> drop_boxes(const std::vector<Vec3>& centers, double seconds, bool verbose) {
+    SimParams p;
+    p.order_of_inacuracy = 25.2;
+    p.boundary_dim = {1.2, 2.0, 1.2};
+    p.boundary_pos = {0, 0, 0};
+    p.fluid_dim = {1.2, 1.2, 1.2};
+    p.fluid_pos = {0, -0.4, 0};
+    p.calibrate_time_error = false;
+    p.max_substeps = 100000;
+    for (size_t k = 0; k < centers.size(); ++k) {
+        BodySpec b;
+        b.name = "box" + std::to_string(k);
+        b.shape = BodyShape::BOX;
+        b.center = centers[k];
+        b.half = {0.16, 0.16, 0.16};
+        b.motion = BodyMotion::FREE;
+        b.density = 2500;
+        p.bodies.push_back(b);
+    }
+    Solver s(p);
+    s.generate_water();
+    RealtimeDriver d(s);
+    double ymin = 1e9;
+    while (s.time < seconds - 1e-9) {
+        d.tick(1.0 / 60);
+        for (const Body& b : s.bodies()) ymin = std::min(ymin, b.x.y);
+    }
+    std::vector<double> out;
+    for (const Body& b : s.bodies()) {
+        out.push_back(b.x.y);
+        if (verbose)
+            std::printf("  %s: y %.3f, v %.4f m/s, contacts %d, contact force %.1f N, fluid force %.1f N (pressure %.1f, "
+                        "viscous %.1f), weight %.1f N (lowest y seen %.3f)\n",
+                        b.spec.name.c_str(), b.x.y, b.v.length(), b.contacts, b.contact_force.y,
+                        (b.force_pressure + b.force_viscous).y, b.force_pressure.y, b.force_viscous.y,
+                        b.mass * p.gravConstant, ymin);
+    }
+    return out;
+}
+
+void test_body_rests_on_floor() {
+    // A box of density 2500 sinks, lands on the floor and stays there: it
+    // neither passes through (it used to fall forever) nor bounces away.
+    const auto y = drop_boxes({{0, 0.1, 0}}, 4.0, true);
+    const double floor_y = -1.0, half = 0.16, s = 0.08;
+    CHECK(y[0] > floor_y + half - s && y[0] < floor_y + half + 1.5 * s);
+}
+
+void test_bodies_stack() {
+    // Two dense boxes dropped one above the other end up stacked.
+    const auto y = drop_boxes({{0, -0.25, 0}, {0, 0.15, 0}}, 5.0, true);
+    const double floor_y = -1.0, half = 0.16, s = 0.08;
+    CHECK(y[0] > floor_y + half - s && y[0] < floor_y + half + 1.5 * s);
+    CHECK(std::fabs(y[1] - y[0] - 2 * half) < 1.5 * s);
+}
+
 void test_integrator_orders() {
     // Each integrator must reach (about) its textbook order on a moving scene.
     // Verlet was stuck at 1.0 before velocity-dependent forces, XSPH and the
@@ -1923,6 +2051,10 @@ const TestCase kTests[] = {
     {"water_presets", test_water_presets},
     {"stratified_still_water", test_stratified_still_water},
     {"neutral_buoyancy_at_interface", test_neutral_buoyancy_at_interface},
+    {"body_guard_contract", test_body_guard_contract},
+    {"body_guard_idle_at_rest", test_body_guard_idle_at_rest},
+    {"body_rests_on_floor", test_body_rests_on_floor},
+    {"bodies_stack", test_bodies_stack},
     {"variable_h_neighbors", test_variable_h_neighbors},
     {"leveled_neighbors", test_leveled_neighbors},
     {"hash_extreme_positions", test_hash_extreme_positions},

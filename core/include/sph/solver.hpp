@@ -229,6 +229,8 @@ public:
     // Particles the wall-repulsion guard acted on in the last evaluation (0 in
     // calm flow; > 0 means splashes reached into the wall's half-spacing).
     int last_wall_contacts = 0;
+    // Fluid particles the body penetration guard pushed in the last evaluation (0 in calm flow).
+    int last_body_guard = 0;
     // Particles whose density the volume anchor corrected in the last evaluation
     // (mismatch beyond params.volume_anchor). 0 in still water.
     int last_anchor_active = 0;
@@ -266,6 +268,8 @@ public:
     void update_thruster_inflow(real dt);  // propellers: filtered advance speed, once per step
     void attract_repulse_particles();  // interaction force field (adds acceleration)
     Vec3 interaction_acceleration(int i) const;  // that field at fluid particle i (a body force)
+    void add_body_repulsion();  // penetration guard at bodies (params.body_repulsion)
+    void compute_body_contacts(real dt);  // rigid contact of FREE bodies (walls, other bodies)
     void add_wall_repulsion();  // penetration guard at the container walls (params.wall_repulsion)
     void compute_density_rates();     // continuity + delta-SPH (+ volume anchor)
     void build_volume_anchor_table();  // kernel fill F(R) of a half-space lattice (volume anchor)

@@ -250,6 +250,18 @@ struct SimParams {
     // spacing from the wall surface (its rest layer sits at 0.5), so still water
     // and the calibrations are untouched. Smooth and position-only (conservative).
     bool wall_repulsion = true;
+    // Body penetration guard: the same smooth repulsion from every body
+    // boundary particle, a = K (1 - r/r0)^2 along the pair for r < r0 = 0.8 of
+    // the fluid particle's spacing (idle at rest, where the nearest body
+    // particle is a full spacing away; it covers the 0.71-spacing gaps a fluid
+    // particle can slip through between face particles). The body gets the
+    // exact reaction. Without it bodies thinner than ~1.5 h leaked.
+    bool body_repulsion = true;
+    // Rigid contact of FREE bodies with the container walls and other bodies:
+    // penalty springs between boundary particles closer than one lattice
+    // spacing, stiffness set per body so the contact period is 20 substeps,
+    // near-critical damping, Coulomb friction with this coefficient.
+    real contact_friction = 0.3;
     // Periodic boundaries (currents past a fixed hull, channel flows): the
     // container has no walls on these faces; a particle leaving one face re-enters
     // at the other, and pairs use the minimum image. The period is the fluid

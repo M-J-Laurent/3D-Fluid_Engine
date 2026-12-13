@@ -229,6 +229,8 @@ const std::map<std::string, Setter>& setters() {
         {"characteristic_speed", real_field(&SimParams::characteristic_speed)},
         {"interactive", bool_field(&SimParams::interactive)},
         {"wall_repulsion", bool_field(&SimParams::wall_repulsion)},
+        {"body_repulsion", bool_field(&SimParams::body_repulsion)},
+        {"contact_friction", real_field(&SimParams::contact_friction)},
         {"periodic_x", bool_field(&SimParams::periodic_x)},
         {"periodic_z", bool_field(&SimParams::periodic_z)},
         {"periodic_y", bool_field(&SimParams::periodic_y)},
@@ -474,6 +476,8 @@ std::string dump_params(const SimParams& p) {
       << "characteristic_speed = " << fmt_real(p.characteristic_speed) << "\n"
       << "interactive = " << (p.interactive ? "true" : "false") << "\n"
       << "wall_repulsion = " << (p.wall_repulsion ? "true" : "false") << "\n"
+      << "body_repulsion = " << (p.body_repulsion ? "true" : "false") << "\n"
+      << "contact_friction = " << fmt_real(p.contact_friction) << "\n"
       << "periodic_x = " << (p.periodic_x ? "true" : "false") << "\n"
       << "periodic_z = " << (p.periodic_z ? "true" : "false") << "\n"
       << "periodic_y = " << (p.periodic_y ? "true" : "false") << "\n"

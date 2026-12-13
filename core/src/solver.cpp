@@ -1,6 +1,7 @@
 #include "sph/solver.hpp"
 
 #include <algorithm>
+#include <map>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -455,6 +456,7 @@ void Solver::update_bodies(real dt) {
     // forces of the last evaluation (a first-order fluid/body splitting).
     // PRESCRIBED: the towing profile. FREE: Newton-Euler with gravity.
     const Vec3 g{0, -params_.gravConstant, 0};
+    compute_body_contacts(dt);  // walls / other bodies, at the positions the step started from
     for (Body& b : bodies_) {
         const Vec3 F = b.force_pressure + b.force_viscous;
         if (time >= b.stats_start) {
@@ -488,8 +490,8 @@ void Solver::update_bodies(real dt) {
             const Vec3 r = b.R * b.com_local;  // reference point -> CoM
             // Fluid force (about the centre -> about the CoM), the external load
             // (at the CoM) and the thruster reactions (about the centre).
-            const Vec3 Ft = F + b.thruster_force;
-            const Vec3 torque_com = b.torque + b.thruster_torque - cross(r, Ft) + b.external_torque;
+            const Vec3 Ft = F + b.thruster_force + b.contact_force;
+            const Vec3 torque_com = b.torque + b.thruster_torque + b.contact_torque - cross(r, Ft) + b.external_torque;
             b.a = (Ft + b.external_force) / b.mass + g;
             b.v_com += b.a * dt;
             b.x_com += b.v_com * dt;
@@ -984,6 +986,7 @@ void Solver::evaluate() {
     apply_thrusters();
     attract_repulse_particles();
     add_wall_repulsion();
+    add_body_repulsion();
     if (params_.density_mode == DensityMode::CONTINUITY) compute_density_rates();
     compute_xsph();
     if (!bodies_.empty()) collect_body_forces();
@@ -2096,6 +2099,126 @@ Vec3 Solver::interaction_acceleration(int i) const {
 // (2026-12-09). This force only acts closer than d0 = 0.3 s_i to the wall
 // surface (the rest layer is at 0.5 s_i): a = K (1 - d/d0)^2, whose potential
 // K d0 / 3 = v_lim^2 / 2 stops a particle at the velocity limit before d = 0.
+void Solver::add_body_repulsion() {
+    // See params.body_repulsion. Uses the fluid-boundary neighbour lists (r < h
+    // covers r0 = 0.8 s). Smooth (C1 at r0), position-only; the body gets
+    // -m_i a_i at the body particle (force and torque about its centre).
+    last_body_guard = 0;
+    if (!params_.body_repulsion || bodies_.empty()) return;
+    const int n = num_of_particles();
+    const auto& bidx = boundary_neighbors.neighbor_indices;
+    const auto& boff = boundary_neighbors.neighbor_offsets;
+    if (boff.size() != static_cast<size_t>(n) + 1) return;
+    const real s0 = spec_.particle_spacing;
+    const real vlim = params_.velocity_limit;
+    const size_t nbodies = bodies_.size();
+    int pushed = 0;
+#pragma omp parallel for schedule(dynamic, 64) reduction(+ : pushed)
+    for (int i = 0; i < n; ++i) {
+        if (!act(i)) continue;
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        const real r0 = 0.8 * s0 / static_cast<real>(1 << levels[i]);
+        const real K = 1.5 * vlim * vlim / r0;  // K r0 / 3 = v_lim^2 / 2: stops a particle at the velocity limit
+        Vec3 a{};
+        for (int k = boff[i]; k < boff[i + 1]; ++k) {
+            const int b = bidx[k];
+            const int bk = boundary_body_[b];
+            if (bk < 0) continue;  // container walls have their own guard
+            const Vec3 xib = pv(positions[i], boundary_positions[b]);
+            const real r = xib.length();
+            if (!(r < r0) || r <= 0) continue;
+            const real q = 1 - r / r0;
+            const Vec3 ab = xib * (K * q * q / r);
+            a += ab;
+            const Vec3 F = ab * (-masses[i]);  // reaction on the body
+            const size_t base = (static_cast<size_t>(tid) * nbodies + bk) * 3;
+            body_tls_[base] += F;
+            body_tls_[base + 2] += cross(boundary_positions[b] - bodies_[bk].x, F);
+        }
+        if (a.length_squared() > 0) {
+            accelerations[i] += a;
+            ++pushed;
+        }
+    }
+    last_body_guard = pushed;
+}
+
+void Solver::compute_body_contacts(real dt) {
+    // Rigid contact (see params.contact_friction): every base-level particle of
+    // a FREE body against wall particles and other bodies' particles closer
+    // than one lattice spacing s (on the shared lattice, touching = exactly s).
+    // Per pair: overlap d = s - r, normal n; spring k and damper c per contact,
+    // sized from the body's (or the pair's reduced) mass so the whole contact
+    // has period T = 20 dt (stable for the explicit body update, sub-mm sag):
+    //   k = m w^2 / N, c = 2 zeta m w / N, w = 2 pi / T, zeta = 0.7,
+    // N = touching pairs of that body pair. Normal force >= 0 (no adhesion);
+    // Coulomb friction, regularized by the damper at low sliding speed.
+    for (Body& b : bodies_) {
+        b.contact_force = b.contact_torque = Vec3{};
+        b.contacts = 0;
+    }
+    if (bodies_.empty() || !(dt > 0)) return;
+    const real s = spec_.particle_spacing;
+    const real w = 2 * PI / (20 * dt), zeta = 0.7, mu = std::max(params_.contact_friction, real(0));
+    struct Contact {
+        int body, other;  // other: -1 wall, else body index
+        size_t p, q;
+        real overlap;
+        Vec3 n;  // from q to p
+    };
+    std::vector<Contact> list;
+    const int nb = static_cast<int>(bodies_.size());
+    for (int k = 0; k < nb; ++k) {
+        const Body& b = bodies_[k];
+        if (b.spec.motion != BodyMotion::FREE) continue;
+        for (size_t idx = b.first; idx < b.first + b.count; ++idx) {
+            if (boundary_levels_[idx] != 0) continue;
+            boundary_hash_.for_each_near(boundary_positions[idx], s, boundary_positions, [&](int32_t q) {
+                const int other = boundary_body_[q];
+                if (other == k || boundary_levels_[q] != 0) return;
+                // FREE-FREE pairs once (k < other); walls and non-FREE bodies always.
+                if (other >= 0 && bodies_[other].spec.motion == BodyMotion::FREE && other < k) return;
+                const Vec3 d = pv(boundary_positions[idx], boundary_positions[q]);
+                const real r = d.length();
+                if (!(r < s) || r <= 0) return;
+                list.push_back({k, other, idx, static_cast<size_t>(q), s - r, d / r});
+            });
+        }
+    }
+    if (list.empty()) return;
+    // Contacts per body pair (stiffness is shared among them).
+    std::map<std::pair<int, int>, int> pairs;
+    for (const Contact& c : list) ++pairs[{c.body, c.other}];
+    for (const Contact& c : list) {
+        Body& b = bodies_[c.body];
+        const bool other_free = c.other >= 0 && bodies_[c.other].spec.motion == BodyMotion::FREE;
+        const real m = other_free ? b.mass * bodies_[c.other].mass / (b.mass + bodies_[c.other].mass) : b.mass;
+        const real N = pairs[{c.body, c.other}];
+        const real kc = m * w * w / N, cc = 2 * zeta * m * w / N;
+        const Vec3 vp = boundary_velocities_[c.p];
+        const Vec3 vq = c.other >= 0 ? boundary_velocities_[c.q] : Vec3{};
+        const Vec3 vr = vp - vq;
+        const real vn = vr.dot(c.n);
+        const real Fn = std::max(real(0), kc * c.overlap - cc * vn);
+        Vec3 F = c.n * Fn;
+        const Vec3 vt = vr - c.n * vn;
+        const real vtl = vt.length();
+        if (vtl > 0 && mu > 0) F -= vt * (std::min(mu * Fn, cc * vtl) / vtl);
+        b.contact_force += F;
+        b.contact_torque += cross(boundary_positions[c.p] - b.x, F);
+        ++b.contacts;
+        if (other_free) {
+            Body& o = bodies_[c.other];
+            o.contact_force -= F;
+            o.contact_torque -= cross(boundary_positions[c.q] - o.x, F);
+            ++o.contacts;
+        }
+    }
+}
+
 void Solver::add_wall_repulsion() {
     last_wall_contacts = 0;
     if (!params_.wall_repulsion || boundary_positions.empty()) return;

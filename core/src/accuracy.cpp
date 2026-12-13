@@ -368,10 +368,20 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
                         (ratio < 1.5 ? " (TOO THIN: fluid can leak through it; refine the dial)" : "");
             e.estimate = -1;
             e.basis = ErrorBasis::UNQUANTIFIED;
-            e.note = "no penetration guard on bodies yet: keep bodies >= ~1.5 h thick; buoyant volume is quantized to "
-                     "lattice cells (~2% at 4-5 particles across)";
+            e.note = "thin bodies resolve pressure poorly (a 0.8 h box leaked once; body_repulsion now guards "
+                     "penetration); buoyant volume is quantized to lattice cells (~2% at 4-5 particles across)";
             b.sources.push_back(e);
         }
+        ErrorSource g;
+        g.name = "body guard and contact";
+        g.knob = "body_repulsion / contact_friction";
+        g.setting = std::string(p.body_repulsion ? "guard on" : "guard OFF") + fmt(", contact friction %.2g", p.contact_friction);
+        g.estimate = -1;
+        g.basis = ErrorBasis::UNQUANTIFIED;
+        g.note = "guard idle at rest (0 particles), exact reaction; contact: penalty springs between boundary particles, "
+                 "period 20 substeps (sub-mm sag), damping 0.7, Coulomb friction; resting box on the floor feels the "
+                 "top pressure only (no water film under it)";
+        b.sources.push_back(g);
     }
 
     // 6b. Kernel-gradient consistency.

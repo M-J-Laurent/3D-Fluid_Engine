@@ -344,6 +344,38 @@ bool set_param(SimParams& p, const std::string& key, const std::string& value, s
         p.bodies.push_back(spec);
         return true;
     }
+    if (trim(key) == "sponge") {  // repeatable: "x0 y0 z0 x1 y1 z1 [strength=S] [direction=+x]"
+        std::string t = value;
+        for (char& ch : t)
+            if (ch == ',') ch = ' ';
+        std::istringstream in(t);
+        std::vector<std::string> tok;
+        for (std::string w; in >> w;) tok.push_back(w);
+        SimParams::SpongeSpec sp;
+        real c[6];
+        if (tok.size() < 6) { if (err) *err = "sponge: expected x0 y0 z0 x1 y1 z1"; return false; }
+        for (int k = 0; k < 6; ++k)
+            if (!parse_real(tok[k], c[k])) { if (err) *err = "sponge: bad coordinate '" + tok[k] + "'"; return false; }
+        sp.lo = {std::min(c[0], c[3]), std::min(c[1], c[4]), std::min(c[2], c[5])};
+        sp.hi = {std::max(c[0], c[3]), std::max(c[1], c[4]), std::max(c[2], c[5])};
+        for (size_t k = 6; k < tok.size(); ++k) {
+            const size_t eq = tok[k].find('=');
+            const std::string kk = eq == std::string::npos ? tok[k] : tok[k].substr(0, eq);
+            const std::string vv = eq == std::string::npos ? "" : tok[k].substr(eq + 1);
+            if (kk == "strength") {
+                if (!parse_real(vv, sp.strength) || sp.strength < 0) { if (err) *err = "sponge: strength >= 0"; return false; }
+            } else if (kk == "direction" && vv.size() == 2 && (vv[0] == '+' || vv[0] == '-') &&
+                       (vv[1] == 'x' || vv[1] == 'y' || vv[1] == 'z')) {
+                sp.sign = vv[0] == '+' ? 1 : -1;
+                sp.axis = vv[1] - 'x';
+            } else {
+                if (err) *err = "sponge: unknown option '" + tok[k] + "'";
+                return false;
+            }
+        }
+        p.sponges.push_back(sp);
+        return true;
+    }
     if (trim(key) == "thruster") {  // repeatable: each line adds one actuator disk
         ThrusterSpec spec;
         if (!parse_thruster_spec(trim(value), spec, err)) return false;
@@ -519,6 +551,10 @@ std::string dump_params(const SimParams& p) {
           << fmt_real(r.hi.x) << " " << fmt_real(r.hi.y) << " " << fmt_real(r.hi.z) << " level=" << r.level << "\n";
     for (const auto& pr : p.probes) o << "probe = " << format_probe_spec(pr) << "\n";
     for (const auto& t : p.thrusters) o << "thruster = " << format_thruster_spec(t) << "\n";
+    for (const auto& s : p.sponges)
+        o << "sponge = " << fmt_real(s.lo.x) << " " << fmt_real(s.lo.y) << " " << fmt_real(s.lo.z) << " "
+          << fmt_real(s.hi.x) << " " << fmt_real(s.hi.y) << " " << fmt_real(s.hi.z) << " strength=" << fmt_real(s.strength)
+          << " direction=" << (s.sign > 0 ? "+" : "-") << static_cast<char>('x' + s.axis) << "\n";
     for (const auto& b : p.bodies) o << "body = " << format_body_spec(b) << "\n";
     return o.str();
 }

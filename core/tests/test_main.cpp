@@ -11,6 +11,7 @@
 #include <limits>
 #include <random>
 #include <set>
+#include <sstream>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -1653,6 +1654,38 @@ void test_wave_flume_linear_theory() {
     CHECK(H > 0.6 * 0.114 && H < 1.1 * 0.114);
 }
 
+void test_wave_absorber() {
+    // The flume's sponge (last 2 m) absorbs the waves: after the time the
+    // far-wall reflection would be back at the gauges, the wave height there
+    // stays that of the incident wave (without it: 0.81 / 1.14, a partial
+    // standing wave). Also: parse/dump round trip of the sponge line.
+    SimParams p;
+    std::string err;
+    CHECK(load_params_file(p, std::string(SPH_SOURCE_DIR) + "/configs/wave_flume.cfg", &err));
+    CHECK(p.sponges.size() == 1 && p.sponges[0].axis == 0 && p.sponges[0].sign == 1);
+    SimParams back;
+    std::istringstream dumped(dump_params(p));
+    for (std::string line; std::getline(dumped, line);) {
+        const size_t eq = line.find('=');
+        if (line.rfind("sponge", 0) == 0 && eq != std::string::npos)
+            CHECK(set_param(back, "sponge", line.substr(eq + 1), &err));
+    }
+    CHECK(back.sponges.size() == 1 && back.sponges[0].strength == 5);
+    Solver s(p);
+    s.generate_water();
+    RealtimeDriver d(s);
+    RunningStat a1, a2, b1, b2;
+    while (s.time < 13.0 - 1e-9) {
+        d.tick(1.0 / 60);
+        const double e1 = s.probes.find("g1")->last.elevation, e2 = s.probes.find("g2")->last.elevation;
+        if (s.time >= 4 && s.time < 8) { a1.add(e1); a2.add(e2); }
+        if (s.time >= 10) { b1.add(e1); b2.add(e2); }
+    }
+    const double r1 = b1.stddev() / a1.stddev(), r2 = b2.stddev() / a2.stddev();
+    std::printf("  wave height after / before the reflection time: g1 %.2f, g2 %.2f (no sponge: 0.81, 1.14)\n", r1, r2);
+    CHECK(std::fabs(r1 - 1) < 0.08 && std::fabs(r2 - 1) < 0.08);
+}
+
 void test_integrator_orders() {
     // Each integrator must reach (about) its textbook order on a moving scene.
     // Verlet was stuck at 1.0 before velocity-dependent forces, XSPH and the
@@ -2139,6 +2172,7 @@ const TestCase kTests[] = {
     {"bodies_stack", test_bodies_stack},
     {"prescribed_oscillation", test_prescribed_oscillation},
     {"wave_flume_linear_theory", test_wave_flume_linear_theory},
+    {"wave_absorber", test_wave_absorber},
     {"variable_h_neighbors", test_variable_h_neighbors},
     {"leveled_neighbors", test_leveled_neighbors},
     {"hash_extreme_positions", test_hash_extreme_positions},

@@ -265,6 +265,7 @@ public:
     void add_body_acceleration();     // gravity
     void setup_thrusters();           // thrusters_ from params (after the bodies exist)
     void apply_thrusters();           // actuator-disk forces on the fluid, reactions on bodies
+    void apply_sponges();             // numerical beaches (params.sponges)
     void update_thruster_inflow(real dt);  // propellers: filtered advance speed, once per step
     void attract_repulse_particles();  // interaction force field (adds acceleration)
     Vec3 interaction_acceleration(int i) const;  // that field at fluid particle i (a body force)

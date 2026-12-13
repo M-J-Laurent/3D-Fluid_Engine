@@ -327,6 +327,19 @@ struct SimParams {
     std::vector<BodySpec> bodies;
     // --- Thrusters (config: one "thruster = ..." line each, see thrusters.hpp) ---
     std::vector<ThrusterSpec> thrusters;
+    // --- Sponge layers / numerical beaches (config: one "sponge = ..." line each) ---
+    //   sponge = x0 y0 z0 x1 y1 z1 [strength=S] [direction=+x|-x|+y|-y|+z|-z]
+    // Inside the box the fluid velocity is damped, a = -S xi^2 v, xi = 0 -> 1
+    // across the box along `direction` (default +x: strongest at x1). The
+    // quadratic ramp keeps the sponge itself from reflecting. Make it at least
+    // one wavelength long; S ~ a few times the wave frequency (default 5 1/s).
+    struct SpongeSpec {
+        Vec3 lo{}, hi{};
+        real strength = 5;
+        int axis = 0;     // 0 x, 1 y, 2 z
+        int sign = 1;     // +1: damping grows toward hi, -1: toward lo
+    };
+    std::vector<SpongeSpec> sponges;
     real body_stats_start = 0.5;  // s: body force averages start here (skip the start-up transient)
 
     // --- Misc ---

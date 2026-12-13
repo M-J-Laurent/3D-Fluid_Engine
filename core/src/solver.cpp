@@ -603,6 +603,30 @@ void Solver::set_thruster(int k, real thrust, real torque) {
     thrusters_[k].spec.torque = torque;
 }
 
+void Solver::apply_sponges() {
+    // Numerical beach (see params.sponges): a = -S xi^2 v inside each box, xi
+    // from 0 at the entry face to 1 at the far face. Smooth in position (zero
+    // at the entry), linear in velocity, so it sits inside every integrator.
+    if (params_.sponges.empty()) return;
+    const int n = num_of_particles();
+#pragma omp parallel for schedule(static)
+    for (int i = 0; i < n; ++i) {
+        if (!act(i)) continue;
+        const Vec3 x = positions[i];
+        real damp = 0;
+        for (const auto& sp : params_.sponges) {
+            if (x.x < sp.lo.x || x.x > sp.hi.x || x.y < sp.lo.y || x.y > sp.hi.y || x.z < sp.lo.z || x.z > sp.hi.z)
+                continue;
+            const real len = sp.hi[sp.axis] - sp.lo[sp.axis];
+            if (!(len > 0)) continue;
+            real xi = (x[sp.axis] - sp.lo[sp.axis]) / len;
+            if (sp.sign < 0) xi = 1 - xi;
+            damp += sp.strength * xi * xi;
+        }
+        if (damp > 0) accelerations[i] -= velocities[i] * damp;
+    }
+}
+
 void Solver::apply_thrusters() {
     // Actuator disk (see thrusters.hpp). For each fluid particle in the disk:
     //   w = (1 + cos(pi a / t)) / 2 * (1 - smoothstep(R - s/2, R + s/2, r))
@@ -984,6 +1008,7 @@ void Solver::evaluate() {
     add_vorticity_confinement();
     add_body_acceleration();
     apply_thrusters();
+    apply_sponges();
     attract_repulse_particles();
     add_wall_repulsion();
     add_body_repulsion();

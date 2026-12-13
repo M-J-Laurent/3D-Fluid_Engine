@@ -314,6 +314,19 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
                  "(characteristic_speed ~ phase speed) or refine. Flume: predicted 10% over 0.5 m, measured 8%";
         b.sources.push_back(e);
     }
+    if (!p.sponges.empty()) {
+        ErrorSource e;
+        e.name = "wave absorber (sponge)";
+        e.knob = "sponge length / strength";
+        real lmin = 1e300;
+        for (const auto& s : p.sponges) lmin = std::min(lmin, s.hi[s.axis] - s.lo[s.axis]);
+        e.setting = fmt("%.0f sponge(s)", static_cast<real>(p.sponges.size())) + fmt(", shortest %.3g m", lmin);
+        e.estimate = -1;
+        e.basis = ErrorBasis::UNQUANTIFIED;
+        e.note = "numerical beach a = -S xi^2 v; flume (2 m ~ 1 wavelength, S 5): wave height after the reflection "
+                 "time within 2% of the incident wave (without: -19% / +14%); keep it >= ~1 wavelength";
+        b.sources.push_back(e);
+    }
     if (!p.thrusters.empty()) {
         // Actuator disks: resolution = particles across the disk radius.
         real rmin = 1e300;

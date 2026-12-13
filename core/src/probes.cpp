@@ -7,13 +7,14 @@
 
 namespace sph {
 
-const char* to_string(ProbeKind k) { return k == ProbeKind::POINT ? "point" : "box"; }
+const char* to_string(ProbeKind k) { return k == ProbeKind::POINT ? "point" : (k == ProbeKind::BOX ? "box" : "gauge"); }
 
 const char* to_string(ProbeField f) {
     switch (f) {
         case ProbeField::DENSITY: return "density";
         case ProbeField::PRESSURE: return "pressure";
         case ProbeField::SPEED: return "speed";
+        case ProbeField::ELEVATION: return "elevation";
     }
     return "?";
 }
@@ -23,6 +24,7 @@ bool parse_field(const std::string& s, ProbeField& f) {
     if (s == "density") { f = ProbeField::DENSITY; return true; }
     if (s == "pressure") { f = ProbeField::PRESSURE; return true; }
     if (s == "speed") { f = ProbeField::SPEED; return true; }
+    if (s == "elevation") { f = ProbeField::ELEVATION; return true; }
     return false;
 }
 bool parse_num(const std::string& s, real& out) {
@@ -58,13 +60,17 @@ bool parse_probe_spec(const std::string& text, ProbeSpec& out, std::string* err)
     size_t ncoords;
     if (tok[1] == "point") { s.kind = ProbeKind::POINT; ncoords = 3; }
     else if (tok[1] == "box") { s.kind = ProbeKind::BOX; ncoords = 6; }
-    else return fail("kind must be 'point' or 'box'");
+    else if (tok[1] == "gauge") { s.kind = ProbeKind::GAUGE; ncoords = 2; }
+    else return fail("kind must be 'point', 'box' or 'gauge'");
     if (tok.size() < 2 + ncoords) return fail("missing coordinates");
     real c[6];
     for (size_t i = 0; i < ncoords; ++i)
         if (!parse_num(tok[2 + i], c[i])) return fail("bad coordinate '" + tok[2 + i] + "'");
     if (s.kind == ProbeKind::POINT) {
         s.position = {c[0], c[1], c[2]};
+    } else if (s.kind == ProbeKind::GAUGE) {
+        s.position = {c[0], 0, c[1]};
+        s.reference_field = ProbeField::ELEVATION;
     } else {
         s.box_min = {std::min(c[0], c[3]), std::min(c[1], c[4]), std::min(c[2], c[5])};
         s.box_max = {std::max(c[0], c[3]), std::max(c[1], c[4]), std::max(c[2], c[5])};
@@ -102,6 +108,8 @@ std::string format_probe_spec(const ProbeSpec& s) {
     std::string o = s.name + " " + to_string(s.kind) + " ";
     if (s.kind == ProbeKind::POINT) {
         o += num(s.position.x) + " " + num(s.position.y) + " " + num(s.position.z);
+    } else if (s.kind == ProbeKind::GAUGE) {
+        o += num(s.position.x) + " " + num(s.position.z);
     } else {
         o += num(s.box_min.x) + " " + num(s.box_min.y) + " " + num(s.box_min.z) + " " + num(s.box_max.x) + " " +
              num(s.box_max.y) + " " + num(s.box_max.z);
@@ -130,6 +138,7 @@ real ProbeSample::field(ProbeField f) const {
         case ProbeField::DENSITY: return density;
         case ProbeField::PRESSURE: return pressure;
         case ProbeField::SPEED: return velocity.length();
+        case ProbeField::ELEVATION: return elevation;
     }
     return 0;
 }
@@ -143,11 +152,12 @@ void Probe::record(const ProbeSample& s) {
     pressure.add(s.pressure);
     speed.add(s.velocity.length());
     coverage.add(s.coverage);
+    if (spec.kind == ProbeKind::GAUGE) elevation.add(s.elevation);
     if (s.has_reference) error.add(s.field(spec.reference_field) - s.reference);
 }
 
 void Probe::reset_stats() {
-    density = pressure = speed = coverage = error = RunningStat{};
+    density = pressure = speed = coverage = elevation = error = RunningStat{};
     history.clear();
 }
 

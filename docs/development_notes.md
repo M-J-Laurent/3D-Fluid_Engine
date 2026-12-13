@@ -179,3 +179,9 @@ Measurements, experiments and rejected approaches behind the current solver. The
 - A water column on a one-layer fixed plate, resting or dropped from 0.4 m: no leak with or without the guard (pressure holds it; the falling columns land on the plate's lattice columns).
 - A lone particle fired at a gap between plate particles at 5, 10, 20, 40 m/s: repelled 1.5-4.4 spacings before the plate, guard on or off (its continuity density rises on approach). So the guard is a safety net for slow seepage, tested by its contract (exact reaction, idle at rest).
 - Dense box (2500 kg/m^3, 0.32 m, 4 particles thick) dropped at dial 25.2: rests at y -0.858 (ideal -0.84), contact force 1754 N = weight 804 + top pressure 950 (no water under it). Two boxes stack: y -0.819 and -0.493.
+
+## Wave maker (2026-12-12)
+- Flume (configs/wave_flume.cfg, dial 24.62, 7.2k particles, 9 s in 65-85 s wall): linear theory k 3.08, wavelength 2.04 m, phase speed 1.70 m/s, Biesel H/S 1.42 -> H 0.114 m.
+- Gauge v1 (top of the highest particle within s/2 of the line): dropouts to -0.14/-0.17 m when the thin column was empty. v2 (kernel fluid fraction = 1/2 on the vertical line): clean, still water 0.4999.
+- Auto c 49 m/s: period 1.203 s, phase speed 1.741 m/s, wavelength 2.094 m, H 0.076 / 0.065 m at 1.3 / 1.8 m (2 sqrt2 std), crest-trough 0.088 / 0.072.
+- characteristic_speed 2 (c 20): period 1.194 s, phase speed 1.709, wavelength 2.041, H 0.089 / 0.082, crest-trough 0.095 / 0.088. Decay between gauges 8% vs 10% predicted by exp(-2 nu_art k^2 t) with nu_art = alpha c h / 10 = 0.0124 m^2/s; extrapolated to the paddle ~Biesel.

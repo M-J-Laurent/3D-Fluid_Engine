@@ -1571,6 +1571,88 @@ void test_bodies_stack() {
     CHECK(std::fabs(y[1] - y[0] - 2 * half) < 1.5 * s);
 }
 
+void test_prescribed_oscillation() {
+    // The oscillation option: after the ramp the body follows A sin(w t), and
+    // the reported velocity/acceleration are the derivatives of that motion.
+    BodySpec b;
+    b.motion = BodyMotion::PRESCRIBED;
+    b.oscillation = {0.04, 0, 0};
+    b.oscillation_period = 1.2;
+    b.ramp_time = 2.4;
+    const double w = 2 * PI / 1.2;
+    for (double t : {3.0, 3.3, 4.1}) {
+        CHECK_NEAR(prescribed_velocity(b, t).x, 0.04 * w * std::cos(w * t), 1e-12);
+        CHECK_NEAR(prescribed_acceleration(b, t).x, -0.04 * w * w * std::sin(w * t), 1e-12);
+    }
+    // During the ramp: velocity is the derivative of the displacement (finite difference).
+    auto disp = [&](double t) {
+        const double u = std::min(1.0, t / 2.4);
+        return 0.04 * u * u * (3 - 2 * u) * std::sin(w * t);
+    };
+    for (double t : {0.5, 1.3, 2.0}) {
+        const double fd = (disp(t + 1e-6) - disp(t - 1e-6)) / 2e-6;
+        CHECK_NEAR(prescribed_velocity(b, t).x, fd, 1e-6);
+    }
+    std::string err;
+    BodySpec parsed;
+    CHECK(parse_body_spec("p box 0 0 0 0.1 0.5 0.2 motion=PRESCRIBED oscillation=0.04,0,0 period=1.2 ramp=2.4", parsed, &err));
+    CHECK(parsed.oscillation.x == 0.04 && parsed.oscillation_period == 1.2);
+    BodySpec back;
+    CHECK(parse_body_spec(format_body_spec(parsed), back, &err) && back.oscillation_period == 1.2);
+}
+
+void test_wave_flume_linear_theory() {
+    // Piston wave maker in a 0.5 m deep flume (configs/wave_flume.cfg): the
+    // waves' period, phase speed and wavelength follow linear theory
+    // (w^2 = g k tanh(k h): wavelength 2.04 m, phase speed 1.70 m/s), and the
+    // height at a gauge 1.3 m away is Biesel's 0.114 m minus the predicted
+    // artificial-viscosity decay (measured 0.089 m).
+    SimParams p;
+    std::string err;
+    CHECK(load_params_file(p, std::string(SPH_SOURCE_DIR) + "/configs/wave_flume.cfg", &err));
+    if (!err.empty()) std::printf("  %s\n", err.c_str());
+    Solver s(p);
+    s.generate_water();
+    RealtimeDriver d(s);
+    std::vector<std::pair<double, double>> g1, g2;
+    while (s.time < 8.0 - 1e-9) {
+        d.tick(1.0 / 60);
+        if (s.time >= 4.0) {
+            g1.emplace_back(s.time, s.probes.find("g1")->last.elevation);
+            g2.emplace_back(s.time, s.probes.find("g2")->last.elevation);
+        }
+    }
+    auto upcross = [](const std::vector<std::pair<double, double>>& g) {
+        std::vector<double> u;
+        for (size_t k = 1; k < g.size(); ++k)
+            if (g[k - 1].second < 0 && g[k].second >= 0)
+                u.push_back(g[k - 1].first + (0 - g[k - 1].second) / (g[k].second - g[k - 1].second) *
+                                                 (g[k].first - g[k - 1].first));
+        return u;
+    };
+    const auto u1 = upcross(g1), u2 = upcross(g2);
+    CHECK(u1.size() >= 3 && u2.size() >= 2);
+    if (u1.size() < 3 || u2.size() < 2) return;
+    const double T = (u1.back() - u1.front()) / (u1.size() - 1);
+    double lag = 0;
+    int nl = 0;
+    for (double a : u1)
+        for (double b : u2)
+            if (b > a) { lag += b - a; ++nl; break; }
+    lag /= std::max(nl, 1);
+    const double c = 0.5 / lag;
+    double m = 0, m2 = 0;
+    for (const auto& e : g1) { m += e.second; m2 += e.second * e.second; }
+    m /= g1.size();
+    const double H = 2 * std::sqrt(2.0) * std::sqrt(std::max(0.0, m2 / g1.size() - m * m));
+    std::printf("  period %.3f s (paddle 1.2), phase speed %.3f m/s (theory 1.700), wavelength %.3f m (2.040); "
+                "H at 1.3 m %.4f m (Biesel 0.114, damped by artificial viscosity)\n",
+                T, c, c * T, H);
+    CHECK(std::fabs(T / 1.2 - 1) < 0.02);
+    CHECK(std::fabs(c / 1.70 - 1) < 0.05);
+    CHECK(H > 0.6 * 0.114 && H < 1.1 * 0.114);
+}
+
 void test_integrator_orders() {
     // Each integrator must reach (about) its textbook order on a moving scene.
     // Verlet was stuck at 1.0 before velocity-dependent forces, XSPH and the
@@ -2055,6 +2137,8 @@ const TestCase kTests[] = {
     {"body_guard_idle_at_rest", test_body_guard_idle_at_rest},
     {"body_rests_on_floor", test_body_rests_on_floor},
     {"bodies_stack", test_bodies_stack},
+    {"prescribed_oscillation", test_prescribed_oscillation},
+    {"wave_flume_linear_theory", test_wave_flume_linear_theory},
     {"variable_h_neighbors", test_variable_h_neighbors},
     {"leveled_neighbors", test_leveled_neighbors},
     {"hash_extreme_positions", test_hash_extreme_positions},

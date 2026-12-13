@@ -282,6 +282,38 @@ AccuracyBudget balance_accuracy(SimParams& p, const FluidSpec& spec) {
         b.sources.push_back(e);
     }
 
+    for (const BodySpec& bs : p.bodies) {
+        // Wave makers (oscillating bodies): artificial viscosity damps the waves
+        // they make, amplitude ~ exp(-2 nu_art k^2 t) (linear viscous decay),
+        // nu_art = alpha c h / 10. Estimate: amplitude lost per wavelength of
+        // travel (at the group speed), for the wave of the paddle period in
+        // water of the fluid depth. Flume (configs/wave_flume.cfg, c = 20):
+        // predicted 10% over 0.5 m, measured 8%.
+        if (!(bs.oscillation.length() > 0 && bs.oscillation_period > 0)) continue;
+        const real depth = p.fluid_dim.y, g = p.gravConstant > 0 ? p.gravConstant : 9.81;
+        const real w = 2 * 3.14159265358979323846 / bs.oscillation_period;
+        real k = w * w / g;  // deep water start; Newton on w^2 = g k tanh(k d)
+        for (int it = 0; it < 50; ++it) {
+            const real t = std::tanh(k * depth);
+            const real f = g * k * t - w * w, df = g * t + g * k * depth * (1 - t * t);
+            k -= f / df;
+        }
+        const real kd = k * depth, lambda = 2 * 3.14159265358979323846 / k;
+        const real cg = 0.5 * (w / k) * (1 + 2 * kd / std::sinh(2 * kd));
+        const real nu_art = p.artificial_viscosity * p.speed_of_sound * spec.smoothing_radius / 10;
+        const real loss = 1 - std::exp(-2 * nu_art * k * k * lambda / cg);
+        ErrorSource e;
+        e.name = "wave damping (" + bs.name + ")";
+        e.knob = "artificial_viscosity / speed_of_sound / order_of_inacuracy";
+        e.setting = fmt("period %.3g s", bs.oscillation_period) + fmt(", wavelength %.3g m", lambda) +
+                    fmt(", %.3g particles per wavelength", lambda / spec.particle_spacing) +
+                    fmt(", nu_art %.3g m^2/s", nu_art);
+        e.estimate = loss;
+        e.basis = ErrorBasis::THEORY;
+        e.note = "wave amplitude lost per wavelength travelled to artificial viscosity (exp(-2 nu_art k^2 t)); lower c "
+                 "(characteristic_speed ~ phase speed) or refine. Flume: predicted 10% over 0.5 m, measured 8%";
+        b.sources.push_back(e);
+    }
     if (!p.thrusters.empty()) {
         // Actuator disks: resolution = particles across the disk radius.
         real rmin = 1e300;

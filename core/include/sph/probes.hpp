@@ -9,6 +9,10 @@
 //       consistency  = |sum_j V_j (x_j - x) W| / h  (0 = first-order consistent;
 //                                             > 0 = lopsided particle neighbourhood)
 //   BOX probe: plain averages over the fluid particles inside an axis-aligned box.
+//   GAUGE probe (wave gauge): free-surface elevation at a horizontal position
+//       (x, z): where the kernel-weighted fluid fraction along the vertical line
+//       falls through 1/2, minus the initial still-water level. For regular
+//       waves the height is H ~ 2 sqrt(2) std(elevation) (or max - min).
 //
 // Each probe samples at its own rate, keeps running statistics (mean, std,
 // min, max, standard error) and an optional REFERENCE: a constant value from
@@ -25,8 +29,8 @@
 
 namespace sph {
 
-enum class ProbeKind { POINT, BOX };
-enum class ProbeField { DENSITY, PRESSURE, SPEED };
+enum class ProbeKind { POINT, BOX, GAUGE };
+enum class ProbeField { DENSITY, PRESSURE, SPEED, ELEVATION };
 enum class ProbeReference { NONE, CONSTANT, HYDROSTATIC };
 
 struct ProbeSpec {
@@ -45,6 +49,7 @@ const char* to_string(ProbeKind k);
 const char* to_string(ProbeField f);
 // Parses "name kind coords... [rate=Hz] [start=s] [ref=hydrostatic] [ref_<field>=value]".
 //   point: name point x y z ...        box: name box x0 y0 z0 x1 y1 z1 ...
+//   gauge: name gauge x z ...
 bool parse_probe_spec(const std::string& text, ProbeSpec& out, std::string* err);
 std::string format_probe_spec(const ProbeSpec& s);
 
@@ -71,6 +76,7 @@ struct ProbeSample {
     Vec3 velocity{};      // [m/s]
     real coverage = 0;    // POINT: kernel coverage; BOX: fluid volume fraction of the box
     real consistency = 0; // POINT only
+    real elevation = 0;   // GAUGE: free surface above the still-water level [m]
     int particles = 0;    // particles contributing
     real reference = 0;   // expected value of the reference field (if any)
     bool has_reference = false;
@@ -85,7 +91,7 @@ struct Probe {
     bool has_sample = false;
     std::vector<ProbeSample> history;
     bool keep_history = true;
-    RunningStat density, pressure, speed, coverage;
+    RunningStat density, pressure, speed, coverage, elevation;
     RunningStat error;  // sample - reference, for the reference field
 
     void record(const ProbeSample& s);

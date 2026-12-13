@@ -2696,6 +2696,48 @@ ProbeSample Solver::sample_probe(const ProbeSpec& spec) const {
             s.velocity = v / sum_w;
             s.consistency = first_moment.length() / (sum_w * h);
         }
+    } else if (spec.kind == ProbeKind::GAUGE) {
+        // Wave gauge: the height on the vertical line through (x, z) where the
+        // kernel-weighted fluid fraction c(y) = sum_j V_j W(x(y) - x_j) falls
+        // through 1/2 (the smoothed free surface; a flat still surface sits at
+        // c = 1/2 by kernel symmetry), scanned down from above the highest
+        // nearby particle in quarter-spacing steps and interpolated linearly.
+        // Robust where "highest particle in a thin column" drops out.
+        const real h = spec_.smoothing_radius, s0 = spec_.particle_spacing;
+        const real density_floor_g = params_.target_density * 0.1;
+        std::vector<int> col;
+        real ymax = -std::numeric_limits<real>::infinity();
+        for (int j = 0; j < num_of_particles(); ++j) {
+            const Vec3 d = pv(positions[j], Vec3{spec.position.x, positions[j].y, spec.position.z});
+            if (d.x * d.x + d.z * d.z >= h * h) continue;
+            col.push_back(j);
+            ymax = std::max(ymax, positions[j].y);
+        }
+        s.particles = static_cast<int>(col.size());
+        if (!col.empty()) {
+            auto fill = [&](real y) {
+                const Vec3 x{spec.position.x, y, spec.position.z};
+                real c = 0;
+                for (int j : col) {
+                    const real r = pv(x, positions[j]).length();
+                    c += masses[j] / std::max(densities[j], density_floor_g) * K(j, j).poly6(r);
+                }
+                return c;
+            };
+            const real dy = 0.25 * s0;
+            real y = ymax + h, cprev = fill(y), surface = ymax;
+            for (int k = 0; k < 4000; ++k) {
+                const real y2 = y - dy, c2 = fill(y2);
+                if (c2 >= 0.5) {
+                    surface = y2 + (c2 - 0.5) / std::max(c2 - cprev, real(1e-12)) * dy;
+                    break;
+                }
+                y = y2;
+                cprev = c2;
+            }
+            s.elevation = surface - initial_surface_y_;
+            s.coverage = fill(surface);
+        }
     } else {
         real rho = 0, p = 0;
         Vec3 v{};

@@ -47,12 +47,14 @@ bool write_probe_csv(const Probe& probe, const std::string& path, std::string* e
         return false;
     }
     const bool ref = probe.spec.reference != ProbeReference::NONE;
-    std::fprintf(f, "time,density,pressure,vx,vy,vz,speed,coverage,consistency,particles%s\n",
-                 ref ? ",reference,error" : "");
+    const bool gauge = probe.spec.kind == ProbeKind::GAUGE;
+    std::fprintf(f, "time,density,pressure,vx,vy,vz,speed,coverage,consistency,particles%s%s\n",
+                 gauge ? ",elevation" : "", ref ? ",reference,error" : "");
     for (const ProbeSample& s : probe.history) {
         std::fprintf(f, "%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.6g,%.6g,%d", s.time, s.density, s.pressure,
                      s.velocity.x, s.velocity.y, s.velocity.z, s.velocity.length(), s.coverage, s.consistency,
                      s.particles);
+        if (gauge) std::fprintf(f, ",%.9g", s.elevation);
         if (ref) std::fprintf(f, ",%.9g,%.9g", s.reference, s.field(probe.spec.reference_field) - s.reference);
         std::fputc('\n', f);
     }
@@ -91,6 +93,16 @@ std::string probe_summary_row(const Probe& pr) {
 
 std::string probe_summary_text(const Probe& pr) {
     char buf[512];
+    if (pr.spec.kind == ProbeKind::GAUGE) {
+        std::snprintf(buf, sizeof buf,
+                      "probe %-12s gauge n=%-5lld elevation mean %+.4f m, std %.4f m, range [%+.4f, %+.4f]: "
+                      "wave height ~%.4f m (2 sqrt2 std), %.4f m (max - min)",
+                      pr.spec.name.c_str(), pr.elevation.n, pr.elevation.mean, pr.elevation.stddev(),
+                      pr.elevation.n ? pr.elevation.min : 0.0, pr.elevation.n ? pr.elevation.max : 0.0,
+                      2 * std::sqrt(2.0) * pr.elevation.stddev(),
+                      pr.elevation.n ? pr.elevation.max - pr.elevation.min : 0.0);
+        return buf;
+    }
     int n = std::snprintf(buf, sizeof buf, "probe %-12s %-5s n=%-5lld p=%.6g +- %.3g Pa (sem %.2g)  rho=%.6g  coverage=%.3f",
                           pr.spec.name.c_str(), to_string(pr.spec.kind), pr.pressure.n, pr.pressure.mean,
                           pr.pressure.stddev(), pr.pressure.std_error(), pr.density.mean, pr.coverage.mean);

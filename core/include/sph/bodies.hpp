@@ -16,6 +16,9 @@
 //   motion=FIXED (default) | PRESCRIBED | FREE
 //   velocity=vx,vy,vz   PRESCRIBED: towing velocity, reached smoothly over ramp=T s
 //   angular_velocity=wx,wy,wz   PRESCRIBED: spin about the body's centroid [rad/s], same ramp
+//   oscillation=ax,ay,az period=T   PRESCRIBED: add an oscillation of amplitude a [m]:
+//                       displacement a r(t) sin(2 pi t / T), r = the ramp below (use
+//                       ~2 periods for waves). A box doing this is a piston wave maker.
 //   ramp=T              (default 0.5 s)
 //   density=RHO         FREE: body density in kg/m^3 (default 1000, neutral)
 //   ref_cd=CD           reference drag coefficient (sph_study reports the error against it)
@@ -48,6 +51,8 @@ struct BodySpec {
     Vec3 velocity{};    // PRESCRIBED
     Vec3 angular_velocity{};  // PRESCRIBED [rad/s, world], same ramp (spin tests: rotational coefficients)
     real ramp_time = 0.5;
+    Vec3 oscillation{};          // PRESCRIBED: amplitude [m] (0 = none)
+    real oscillation_period = 0; // [s]
     real density = 1000;  // FREE
     real ref_cd = 0;      // PRESCRIBED: reference drag coefficient for sph_study (0 = none)
 };

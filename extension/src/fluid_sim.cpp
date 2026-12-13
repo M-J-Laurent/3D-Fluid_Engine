@@ -707,6 +707,12 @@ Dictionary FluidSim::get_probe(const String& name) const {
     d["max_pressure"] = pr->pressure.n ? pr->pressure.max : 0.0;
     d["mean_speed"] = pr->speed.mean;
     d["mean_coverage"] = pr->coverage.mean;
+    if (pr->spec.kind == sph::ProbeKind::GAUGE) {
+        d["elevation"] = s.elevation;
+        d["mean_elevation"] = pr->elevation.mean;
+        d["std_elevation"] = pr->elevation.stddev();
+        d["wave_height"] = 2 * std::sqrt(2.0) * pr->elevation.stddev();
+    }
     const bool ref = pr->spec.reference != sph::ProbeReference::NONE;
     d["has_reference"] = ref;
     if (ref) {

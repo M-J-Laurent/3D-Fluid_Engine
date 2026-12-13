@@ -10,6 +10,7 @@ namespace sph {
 
 namespace {
 constexpr real kPi = 3.14159265358979323846;
+constexpr real PI_BODIES = kPi;
 
 bool to_real(const std::string& s, real& v) {
     char* end = nullptr;
@@ -94,6 +95,10 @@ bool parse_body_spec(const std::string& text, BodySpec& out, std::string* err) {
             if (!to_vec(val, b.angular_velocity)) return fail("angular_velocity expects wx,wy,wz");
         } else if (key == "velocity") {
             if (!to_vec(val, b.velocity)) return fail("velocity expects vx,vy,vz");
+        } else if (key == "oscillation") {
+            if (!to_vec(val, b.oscillation)) return fail("oscillation expects ax,ay,az (amplitude, m)");
+        } else if (key == "period") {
+            if (!to_real(val, b.oscillation_period) || !(b.oscillation_period > 0)) return fail("period expects a value > 0");
         } else if (key == "ramp") {
             if (!to_real(val, b.ramp_time) || b.ramp_time < 0) return fail("ramp expects a time >= 0");
         } else if (key == "density") {
@@ -139,6 +144,9 @@ std::string format_body_spec(const BodySpec& b) {
     if (b.motion == BodyMotion::PRESCRIBED) {
         s += " velocity=" + fmt(b.velocity.x) + "," + fmt(b.velocity.y) + "," + fmt(b.velocity.z) +
              " ramp=" + fmt(b.ramp_time);
+        if (b.oscillation.length() > 0)
+            s += " oscillation=" + fmt(b.oscillation.x) + "," + fmt(b.oscillation.y) + "," + fmt(b.oscillation.z) +
+                 " period=" + fmt(b.oscillation_period);
         if (b.angular_velocity.length() > 0)
             s += " angular_velocity=" + fmt(b.angular_velocity.x) + "," + fmt(b.angular_velocity.y) + "," +
                  fmt(b.angular_velocity.z);
@@ -251,11 +259,35 @@ real ramp_rate(const BodySpec& b, real t) {
 }
 }  // namespace
 
+namespace {
+real ramp_accel(const BodySpec& b, real t) {  // second derivative of the smoothstep ramp
+    if (!(b.ramp_time > 0) || t >= b.ramp_time || t < 0) return 0;
+    const real u = t / b.ramp_time;
+    return 6 * (1 - 2 * u) / (b.ramp_time * b.ramp_time);
+}
+bool oscillates(const BodySpec& b) { return b.oscillation.length() > 0 && b.oscillation_period > 0; }
+}  // namespace
+
+// Oscillation: d(t) = A r(t) sin(w t), so v = A (r w cos + r' sin) and
+// a = A (-r w^2 sin + 2 r' w cos + r'' sin), exact derivatives of the motion.
 Vec3 prescribed_velocity(const BodySpec& b, real t) {
-    return b.motion == BodyMotion::PRESCRIBED ? b.velocity * ramp_factor(b, t) : Vec3{};
+    if (b.motion != BodyMotion::PRESCRIBED) return {};
+    Vec3 v = b.velocity * ramp_factor(b, t);
+    if (oscillates(b)) {
+        const real w = 2 * PI_BODIES / b.oscillation_period;
+        v += b.oscillation * (ramp_factor(b, t) * w * std::cos(w * t) + ramp_rate(b, t) * std::sin(w * t));
+    }
+    return v;
 }
 Vec3 prescribed_acceleration(const BodySpec& b, real t) {
-    return b.motion == BodyMotion::PRESCRIBED ? b.velocity * ramp_rate(b, t) : Vec3{};
+    if (b.motion != BodyMotion::PRESCRIBED) return {};
+    Vec3 a = b.velocity * ramp_rate(b, t);
+    if (oscillates(b)) {
+        const real w = 2 * PI_BODIES / b.oscillation_period;
+        a += b.oscillation * (-ramp_factor(b, t) * w * w * std::sin(w * t) + 2 * ramp_rate(b, t) * w * std::cos(w * t) +
+                              ramp_accel(b, t) * std::sin(w * t));
+    }
+    return a;
 }
 Vec3 prescribed_angular_velocity(const BodySpec& b, real t) {
     return b.motion == BodyMotion::PRESCRIBED ? b.angular_velocity * ramp_factor(b, t) : Vec3{};

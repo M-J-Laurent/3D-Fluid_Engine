@@ -63,6 +63,7 @@ target_link_libraries(sph_replay PRIVATE sph_core)
 if(SPH_BUILD_TESTS)
   add_executable(sph_tests tests/test_main.cpp)
   target_link_libraries(sph_tests PRIVATE sph_core)
+  target_compile_definitions(sph_tests PRIVATE SPH_SOURCE_DIR="${CMAKE_SOURCE_DIR}")  # tests that load configs/
   foreach(t
       kernel_poly6_normalized kernel_spiky_gradient kernel_viscosity_laplacian
       fluid_spec_matches_godot accuracy_dial_continuous accuracy_auto_knobs accuracy_budget_balanced
@@ -70,6 +71,7 @@ if(SPH_BUILD_TESTS)
       periodic_translation_invariance periodic_still_water periodic_channel_flow contact_angle_droplet taylor_green_dissipation
       thruster_momentum_exact thruster_bollard_momentum_theory thruster_drives_free_body propeller_curve_parsing propeller_open_water vehicle_propeller_rpm sph_vehicle_rpm_reaches_disk water_presets stratified_still_water neutral_buoyancy_at_interface
       body_guard_contract body_guard_idle_at_rest body_rests_on_floor bodies_stack
+      prescribed_oscillation wave_flume_linear_theory
       variable_h_neighbors split_merge_conservation
       lattice_fill_whole_particles rest_density_calibrated
       viscosity_matches_formula hydrostatic_pressure

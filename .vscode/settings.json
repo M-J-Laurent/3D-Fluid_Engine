@@ -1,20 +1,21 @@
 {
   // ---- Machine-specific tool locations (edit these on another machine) ----
-  // Godot lives OUTSIDE the repo. The godot-tools extension uses the normal exe
+  // Paths use ${env:LOCALAPPDATA}, so the defaults work for any Windows user who
+  // installs the tools where the README says. Godot lives OUTSIDE the repo. The godot-tools extension uses the normal exe
   // (no console window pops up for the background language server). The tasks
-  // use the console exe so game output shows up in the VS Code terminal.
-  "godotTools.editorPath.godot4": "C:\\Users\\jayzs\\AppData\\Local\\Programs\\Godot\\4.3\\Godot_v4.3-stable_win64.exe",
-  "fluidEngine.godotConsolePath": "C:\\Users\\jayzs\\AppData\\Local\\Programs\\Godot\\4.3\\Godot_v4.3-stable_win64_console.exe",
+  // and launch configs use the console exe (same folder) so game output shows up
+  // in the VS Code terminal; edit its path in .vscode/tasks.json and launch.json.
+  "godotTools.editorPath.godot4": "${env:LOCALAPPDATA}\\Programs\\Godot\\4.3\\Godot_v4.3-stable_win64.exe",
   // CMake + Ninja come bundled with Visual Studio; the compiler is MSYS2 UCRT64 g++.
   "cmake.cmakePath": "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
   // godot-cpp (Godot C++ bindings, tag godot-4.3-stable) also lives outside the repo.
   "cmake.environment": {
     "PATH": "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\Ninja;C:\\msys64\\ucrt64\\bin;${env:PATH}",
-    "GODOT_CPP_DIR": "C:\\Users\\jayzs\\AppData\\Local\\Programs\\godot-cpp\\4.3"
+    "GODOT_CPP_DIR": "${env:LOCALAPPDATA}\\Programs\\godot-cpp\\4.3"
   },
   "terminal.integrated.env.windows": {
     "PATH": "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin;C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\Ninja;C:\\msys64\\ucrt64\\bin;${env:PATH}",
-    "GODOT_CPP_DIR": "C:\\Users\\jayzs\\AppData\\Local\\Programs\\godot-cpp\\4.3"
+    "GODOT_CPP_DIR": "${env:LOCALAPPDATA}\\Programs\\godot-cpp\\4.3"
   },
   "terminal.integrated.defaultProfile.windows": "PowerShell",
 

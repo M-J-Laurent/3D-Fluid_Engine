@@ -95,7 +95,7 @@
     {
       "label": "godot: run fluid sim (C++)",
       "type": "process",
-      "command": "${config:fluidEngine.godotConsolePath}",
+      "command": "${env:LOCALAPPDATA}\\Programs\\Godot\\4.3\\Godot_v4.3-stable_win64_console.exe",
       "args": ["--path", "${workspaceFolder}/godot", "res://scenes/fluid_sim.tscn"],
       "dependsOn": "core: build (release)",
       "problemMatcher": []
@@ -103,7 +103,7 @@
     {
       "label": "godot: smoke test fluid sim (headless)",
       "type": "process",
-      "command": "${config:fluidEngine.godotConsolePath}",
+      "command": "${env:LOCALAPPDATA}\\Programs\\Godot\\4.3\\Godot_v4.3-stable_win64_console.exe",
       "args": ["--headless", "--path", "${workspaceFolder}/godot", "--script", "res://scripts/Tests/fluid_sim_smoke.gd"],
       "dependsOn": "core: build (release)",
       "problemMatcher": []
@@ -111,14 +111,14 @@
     {
       "label": "godot: run main menu",
       "type": "process",
-      "command": "${config:fluidEngine.godotConsolePath}",
+      "command": "${env:LOCALAPPDATA}\\Programs\\Godot\\4.3\\Godot_v4.3-stable_win64_console.exe",
       "args": ["--path", "${workspaceFolder}/godot", "res://scenes/menu.tscn"],
       "problemMatcher": []
     },
     {
       "label": "godot: run old GDScript sim (reference)",
       "type": "process",
-      "command": "${config:fluidEngine.godotConsolePath}",
+      "command": "${env:LOCALAPPDATA}\\Programs\\Godot\\4.3\\Godot_v4.3-stable_win64_console.exe",
       "args": ["--path", "${workspaceFolder}/godot", "res://scenes/simulation_3d.tscn"],
       "problemMatcher": []
     },
@@ -127,14 +127,14 @@
       // A Godot window flashes up while it imports, then closes.
       "label": "godot: reimport assets",
       "type": "process",
-      "command": "${config:fluidEngine.godotConsolePath}",
+      "command": "${env:LOCALAPPDATA}\\Programs\\Godot\\4.3\\Godot_v4.3-stable_win64_console.exe",
       "args": ["--path", "${workspaceFolder}/godot", "--import"],
       "problemMatcher": []
     },
     {
       "label": "godot: open editor (escape hatch)",
       "type": "process",
-      "command": "${config:fluidEngine.godotConsolePath}",
+      "command": "${env:LOCALAPPDATA}\\Programs\\Godot\\4.3\\Godot_v4.3-stable_win64_console.exe",
       "args": ["--path", "${workspaceFolder}/godot", "--editor"],
       "problemMatcher": []
     }

@@ -42,7 +42,7 @@
       "name": "C++: debug FluidSim extension in Godot (gdb)",
       "type": "cppdbg",
       "request": "launch",
-      "program": "${config:fluidEngine.godotConsolePath}",
+      "program": "${env:LOCALAPPDATA}\\Programs\\Godot\\4.3\\Godot_v4.3-stable_win64_console.exe",
       "args": ["--path", "${workspaceFolder}/godot", "res://scenes/fluid_sim.tscn"],
       "cwd": "${workspaceFolder}",
       "MIMode": "gdb",

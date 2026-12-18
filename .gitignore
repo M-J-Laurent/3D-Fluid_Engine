@@ -1,5 +1,7 @@
 # Godot 4+ specific ignores
 .godot/
+# Godot editor scratch files (scene autosave/temp)
+*.tmp
 
 # C++ build output and simulation results (can be large; never commit)
 build/
